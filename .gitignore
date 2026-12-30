@@ -1,0 +1,12 @@
+.DS_Store
+/build*/
+/.deps/
+/dist/
+*.pyc
+__pycache__/
+*.vst3/
+*.synthall
+.venv/
+*.wav
+*.pkg
+*.zip
