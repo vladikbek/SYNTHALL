@@ -16,6 +16,8 @@
 
 ![The Prism Keys instrument with eight controls, pitch bend, mod wheel and a playable keyboard](docs/media/instrument.jpg)
 
+[Watch the 12-second MIDI demo](docs/media/preview.mp4?raw=true)
+
 > Make an electric guitar. Let velocity move the pick from soft fingers to a hard nail. Put vibrato on the wheel.
 
 Start with words, a picture, a one-shot or a recording. SYNTHALL writes a Python patch, renders a test note and checks the controls. Switch to **Instrument** to play it. Ask for another change in the same conversation.
