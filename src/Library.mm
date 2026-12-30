@@ -41,7 +41,7 @@ NSArray* loadSaved() {
             auto program = std::make_unique<synth::Program>();
             synth::Values values;
             NSDictionary* safe = synth::decode(state, *program, values);
-            if (!safe) continue;
+            if (!safe || [safe[@"empty"] boolValue]) continue;
             NSDate* modified = nil;
             [url getResourceValue:&modified forKey:NSURLContentModificationDateKey error:nil];
             NSMutableDictionary* item = [@{
@@ -62,7 +62,7 @@ NSArray* loadSaved() {
 
 @implementation SALibrary {
     NSDictionary* _current;
-    NSArray *_saved, *_factory, *_visible;
+    NSArray *_saved, *_visible;
     NSTextField *_search, *_name, *_tags;
     NSString* _error;
     NSMutableArray* _tokens;
@@ -88,14 +88,13 @@ NSArray* loadSaved() {
     [self addSubview:field];
     return field;
 }
-- (instancetype)initWithPatch:(NSDictionary*)patch factory:(NSArray*)factory save:(BOOL)save {
+- (instancetype)initWithPatch:(NSDictionary*)patch save:(BOOL)save {
     if ((self = [super initWithFrame:rect(0, 0, W, H)])) {
         self.wantsLayer = YES;
         _direct = save;
         _saving = save;
         _current = patch;
         _hover = -1;
-        _factory = factory;
         _search = [self field:rect(237, 136, 468, 24) placeholder:@"Search names or tags"];
         _name = [self field:rect(257, 260, 404, 24) placeholder:@"Preset name"];
         _name.stringValue = patch[@"name"];
@@ -140,20 +139,18 @@ NSArray* loadSaved() {
         componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     NSMutableArray* list = [NSMutableArray array];
     _savedCount = 0;
-    for (NSArray* group in @[ (_saved ? _saved : @[]), _factory ]) {
-        for (NSDictionary* sound in group) {
-            NSString* key = [NSString
-                stringWithFormat:@"%@ %@", sound[@"name"], [sound[@"tags"] componentsJoinedByString:@" "]];
-            BOOL matches = YES;
-            for (NSString* term in tokens)
-                if (term.length && ![key localizedCaseInsensitiveContainsString:term]) {
-                    matches = NO;
-                    break;
-                }
-            if (matches) {
-                [list addObject:sound];
-                if (group == _saved) ++_savedCount;
+    for (NSDictionary* sound in _saved) {
+        NSString* key = [NSString
+            stringWithFormat:@"%@ %@", sound[@"name"], [sound[@"tags"] componentsJoinedByString:@" "]];
+        BOOL matches = YES;
+        for (NSString* term in tokens)
+            if (term.length && ![key localizedCaseInsensitiveContainsString:term]) {
+                matches = NO;
+                break;
             }
+        if (matches) {
+            [list addObject:sound];
+            ++_savedCount;
         }
     }
     _visible = list.copy;
@@ -167,10 +164,11 @@ NSArray* loadSaved() {
         saveForm(_current, int(_hover), _tokens);
         if (_error) toast(_error, 98, true);
     } else
-        library(_visible, _savedCount, _current[@"name"], _offset, _hover, _search.stringValue.length == 0,
-                true);
+        library(_visible, _savedCount, [_current[@"empty"] boolValue] ? nil : _current[@"name"], _offset,
+                _hover, _search.stringValue.length == 0, true);
 }
 - (void)save {
+    if ([_current[@"empty"] boolValue]) return;
     NSString* name = trimmed(_name.stringValue);
     [self commitTags:YES];
     if (_error) return;
@@ -250,7 +248,7 @@ NSArray* loadSaved() {
         return -1;
     }
     if (NSPointInRect(p, libraryClose()) || !NSPointInRect(p, libraryFrame())) return -2;
-    if (NSPointInRect(p, librarySave())) return -3;
+    if (![_current[@"empty"] boolValue] && NSPointInRect(p, librarySave())) return -3;
     if (NSPointInRect(p, libraryBody())) {
         for (int i = 0; i < int(_visible.count); ++i)
             if (NSPointInRect(p, libraryRow(i, _savedCount, _offset))) return i;

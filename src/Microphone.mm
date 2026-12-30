@@ -123,8 +123,9 @@
     if (denied)
         return @{@"error" : @"Allow SYNTHALL Capture in System Settings > Privacy & Security > Microphone."};
     if (!recording) return unavailable;
-    if (pcm.length < 1200 || pcm.length % 2)
+    if (pcm.length < (voice ? 1200 : 4800) || pcm.length % (voice ? 2 : 4))
         return @{@"error" : @"No sound captured. Try a longer recording."};
+    if (!voice) return @{@"full" : [pcm base64EncodedStringWithOptions:0], @"channels" : @1};
     return @{@"pcm" : [pcm base64EncodedStringWithOptions:0]};
 }
 @end

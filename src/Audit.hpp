@@ -66,7 +66,8 @@ inline Audit probe(Engine& e, const Program& p, Values v, int note, float veloci
 // Render an overlapping pair with expression as well as a short dry attack.
 // This catches disconnected controls without mistaking wheel depth or glide
 // for an unused parameter when the musician is only holding a single key.
-inline void exercise(Engine& e, const Program& p, Values values, std::vector<Pair>& buffer, bool expressive) {
+inline void exercise(Engine& e, const Program& p, Values values, std::vector<Pair>& buffer, bool expressive,
+                     bool held = false) {
     values[Master] = .75f;
     values[Dry] = 0;
     values[Wheel] = expressive ? .81f : 0;
@@ -75,6 +76,8 @@ inline void exercise(Engine& e, const Program& p, Values values, std::vector<Pai
     e.load(&p, values);
     e.reset(values);
     int pitch = expressive ? 48 : 64;
+    if (p.matched && p.spectral[0])
+        pitch = int(std::round(69 + 12 * std::log2(p.spectral[0]->anchor / 440.)));
     e.noteOn(0, pitch, .82f, 1);
     if (expressive) {
         e.polyPressure(0, pitch, 1, .58f);
@@ -83,9 +86,10 @@ inline void exercise(Engine& e, const Program& p, Values values, std::vector<Pai
     std::array<Values, 64> targets;
     targets.fill(values);
     for (int i = 0; i < int(buffer.size()); i += 64) {
-        if (expressive && i == 8192) e.noteOn(0, pitch + 7, .66f, 2);
-        if (i == (expressive ? 16384 : 2432)) e.noteOff(0, pitch, 1, .65f);
-        if (expressive && i == 23040) e.noteOff(0, pitch + 7, 2, .60f);
+        if (!held && expressive && i == (p.matched ? 42240 : 8192)) e.noteOn(0, pitch + 7, .66f, 2);
+        if (!held && i == (expressive ? (p.matched ? 48000 : 16384) : (p.matched ? 512 : 2432)))
+            e.noteOff(0, pitch, 1, .65f);
+        if (!held && expressive && i == (p.matched ? 54272 : 23040)) e.noteOff(0, pitch + 7, 2, .60f);
         e.process(targets.data(), buffer.data() + i, std::min(64, int(buffer.size()) - i));
     }
 }
@@ -111,22 +115,36 @@ inline double budgetFraction(Engine& e, const Program& p, Values values) {
 
 inline uint32_t controlAudit(Engine& e, const Program& p, const Values& values, int count) {
     uint32_t remaining = uint32_t((uint64_t(1) << count) - 1);
-    for (bool expressive : {true, false}) {
+    for (int pass = 0; pass < (p.matched ? 3 : 2); ++pass) {
+        bool expressive = pass == 0, held = pass == 2;
         if (!remaining) break;
-        std::vector<Pair> baseline(expressive ? 44000 : 24000), test(baseline.size());
-        exercise(e, p, values, baseline, expressive);
+        std::vector<Pair> baseline(held         ? 8 * 48000 + 4096
+                                   : expressive ? (p.matched ? 65024 : 44000)
+                                                : 24000),
+            test(baseline.size());
+        exercise(e, p, values, baseline, expressive, held);
         for (int j = 0; j < count; ++j) {
             if (!(remaining & (1u << j))) continue;
-            auto changed = values;
-            changed[j] = values[j] >= .5f ? 0.f : 1.f;
-            exercise(e, p, changed, test, expressive);
-            double error = 0;
-            for (size_t i = 0; i < baseline.size(); ++i) {
-                auto delta = baseline[i] - test[i];
-                error += delta.l * delta.l + delta.r * delta.r;
-                if (error > 1.e-7) break;
+            // A one-shot may already play to the end at its default.
+            // Check both directions and an interior point for controls
+            // whose effect is only audible on part of their range.
+            for (float value : {values[j] >= .5f ? 0.f : 1.f, values[j] >= .5f ? 1.f : 0.f, .5f}) {
+                if (std::abs(value - values[j]) < 1.e-6f) continue;
+                if ((p.switchMask & (1u << j)) && value == .5f) continue;
+                auto changed = values;
+                changed[j] = value;
+                exercise(e, p, changed, test, expressive, held);
+                double error = 0;
+                for (size_t i = 0; i < baseline.size(); ++i) {
+                    auto delta = baseline[i] - test[i];
+                    error += delta.l * delta.l + delta.r * delta.r;
+                    if (error > 1.e-7) break;
+                }
+                if (error > 1.e-7) {
+                    remaining &= ~(1u << j);
+                    break;
+                }
             }
-            if (error > 1.e-7) remaining &= ~(1u << j);
         }
     }
     return remaining;

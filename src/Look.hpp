@@ -196,8 +196,6 @@ enum Action : int {
     Redo,
     Setup,
     Presets,
-    Previous,
-    Next,
     Add,
     Record,
     Dictate,
@@ -223,6 +221,15 @@ enum Action : int {
     ChooseModel,
     EffortControl,
     ModelBack,
+    Fresh,
+    About,
+    OpenRepo,
+    DismissAbout,
+    ConfirmFresh,
+    Keep,
+    StartDesign,
+    QuickSave,
+    StopDesign,
     FirstFile = 64
 };
 constexpr int FirstParameter = 100;
@@ -243,6 +250,24 @@ inline NSRect box(int id) {
         return rect(346, 14, 92, 32);
     case InstrumentTab:
         return rect(440, 14, 134, 32);
+    case Fresh:
+        return rect(240, 501, 32, 32);
+    case About:
+        return rect(17, 10, 142, 40);
+    case OpenRepo:
+        return rect(334, 374, 252, 36);
+    case DismissAbout:
+        return rect(600, 226, 30, 30);
+    case ConfirmFresh:
+        return rect(461, 370, 167, 38);
+    case Keep:
+        return rect(292, 370, 156, 38);
+    case StartDesign:
+        return rect(367, 333, 186, 38);
+    case StopDesign:
+        return rect(700, 424, 36, 36);
+    case QuickSave:
+        return rect(274, 501, 32, 32);
     case Undo:
         return rect(784, 13, 34, 34);
     case Redo:
@@ -259,12 +284,8 @@ inline NSRect box(int id) {
         return rect(744, 423, 38, 38);
     case Presets:
         return rect(29, 499, 210, 36);
-    case Previous:
-        return rect(242, 501, 32, 32);
-    case Next:
-        return rect(274, 501, 32, 32);
     case More:
-        return rect(310, 501, 32, 32);
+        return rect(308, 501, 32, 32);
     case Lower:
         return rect(31, 612, 31, 26);
     case Raise:
@@ -305,6 +326,7 @@ inline NSRect composer(bool attached = false) {
     return attached ? rect(123, 277, 674, 198) : rect(123, 336, 674, 139);
 }
 inline NSRect controlBox(int index, int count) {
+    if (count <= 0) return NSZeroRect;
     int rows = count <= 4 ? 1 : 2;
     int cols = rows == 1 ? count : (count + 1) / 2;
     int start = index >= cols ? cols : 0;
@@ -314,11 +336,27 @@ inline NSRect controlBox(int index, int count) {
                 rows == 1 ? 190 : 119);
 }
 
-inline void shell(bool instrument, int hover, bool undo, bool redo) {
+inline void chatActivity(NSRect bounds, double angle) {
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform* turn = NSAffineTransform.transform;
+    [turn translateXBy:NSMidX(bounds) yBy:NSMidY(bounds)];
+    [turn rotateByDegrees:angle];
+    [turn concat];
+    for (int k = 0; k < 26; ++k) {
+        double u = k / 26.;
+        double start = (u * .77 - .16) * 2 * std::numbers::pi;
+        double end = ((u + 1. / 26.) * .77 - .16) * 2 * std::numbers::pi;
+        line({7 * std::cos(start), 7 * std::sin(start)}, {7 * std::cos(end), 7 * std::sin(end)},
+             [tint(u) colorWithAlphaComponent:.12 + .88 * u], 1.9);
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+inline void shell(bool instrument, int hover, bool undo, bool redo, bool working = false, double phase = 0) {
     gradient(rect(0, 0, W, H), 0, rgb(0x40344f), rgb(0x231f2b), 87);
     fill(rect(10, 60, W - 20, H - 70), 18, rgb(0x131316));
     rim(rect(10, 60, W - 20, H - 70), 18, white(.045));
-    logo(rect(25, 15, 24, 30), ink());
+    if (hover == About) fill(box(About), 14, white(.075));
+    logo(rect(25, 15, 24, 30), hover == About ? accent() : ink());
     label(@"SYNTHALL", rect(59, 12, 150, 36), 16, 770, ink(), NSTextAlignmentLeft, .35);
     fill(rect(342, 10, 236, 40), 20, rgb(0x100f16, .45));
     for (int i = 0; i < 2; ++i) {
@@ -327,7 +365,10 @@ inline void shell(bool instrument, int hover, bool undo, bool redo) {
         bool active = instrument == bool(i);
         if (active || hover == id) fill(b, 16, active ? ink() : white(.06));
         NSColor* c = active ? rgb(0x1b1820) : white(.78);
-        icon(i ? @"slider.horizontal.3" : @"bubble.left", rect(b.origin.x + 12, 14, 24, 32), c, 16);
+        if (!i && instrument && working)
+            chatActivity(rect(b.origin.x + 12, 14, 24, 32), phase * 240 - 12 * std::sin(phase * 3));
+        else
+            icon(i ? @"slider.horizontal.3" : @"bubble.left", rect(b.origin.x + 12, 14, 24, 32), c, 16);
         label(i ? @"Instrument" : @"Chat", rect(b.origin.x + 41, 14, b.size.width - 41, 32), 13.6, 620, c);
     }
     for (int id : {Undo, Redo, Setup}) {
@@ -428,27 +469,32 @@ inline void home(int hover, double phase, bool attachments, NSArray* entries) {
     }
 }
 inline void input(int hover, bool empty, bool busy, bool recording, bool focus, bool recordingVoice,
-                  bool attached = false, bool audioFile = false) {
+                  bool attached = false, bool audioFile = false, bool steering = false) {
     auto c = composer(attached);
     gradient(c, 22, rgb(0x29282f), rgb(0x232329));
     rim(c, 22, focus ? rgb(0xc9b1ff, .42) : white(.13));
     if (empty) {
-        NSString* hint = attached ? (audioFile ? @"Send to recreate, or describe a change"
-                                               : @"Send for inspiration, or describe a sound")
-                                  : @"Describe a sound or ask for a change";
+        NSString* hint = attached   ? (audioFile ? @"Send to recreate, or describe a change"
+                                                 : @"Send for inspiration, or describe a sound")
+                         : steering ? @"Add a detail while I work"
+                                    : @"Describe a sound or ask for a change";
         label(hint, rect(146, 351, 601, 26), 16, 430, white(.45));
     }
     for (int i : {Add, Dictate})
         if (hover == i) fill(box(i), 16, white(.085));
-    icon(@"plus", box(Add), white(.88), 19);
+    icon(@"plus", box(Add), white(steering ? .25 : .88), 19);
     if (recording) {
         fill(rect(187, 437, 10, 10), 2, rgb(0xff837b));
         label(recordingVoice ? @"Stop dictation" : @"Stop recording", rect(206, 425, 165, 34), 13, 550,
               rgb(0xff9c96));
     }
-    if (!recording) icon(@"mic", box(Dictate), white(.87), 20);
+    if (steering) {
+        fill(box(StopDesign), 18, white(hover == StopDesign ? .18 : .085));
+        fill(NSInsetRect(box(StopDesign), 12, 12), 2.5, white(.87));
+    } else if (!recording)
+        icon(@"mic", box(Dictate), white(.87), 20);
     fill(box(Send), 19, hover == Send ? accent() : ink());
-    if (busy || recording)
+    if ((busy && !steering) || recording)
         fill(NSInsetRect(box(Send), 12, 12), 3, rgb(0x1e1925));
     else
         icon(@"arrow.up", box(Send), rgb(0x211e28), 21, NSFontWeightBold);
@@ -467,20 +513,28 @@ inline NSRect keyRect(int i, bool black) {
     return rect(r.origin.x + i * w + .6, r.origin.y, w - 1.2, r.size.height);
 }
 inline void keyboard(NSDictionary* state, const Values& v, int hover, int root, const bool* pressed,
-                     float level, int count) {
+                     float level, int count, NSString* activity = nil) {
     line({32, 490}, {888, 490}, white(.065));
-    for (int i : {Presets, Previous, Next, More, Raise, Lower})
+    for (int i : {Presets, Fresh, More, Raise, Lower, QuickSave})
         if (i == hover) fill(box(i), 10, white(.07));
-    icon(@"waveform.path", rect(34, 500, 28, 34), accent(), 20);
-    label(state[@"name"], rect(69, 499, 143, 36), 14.5, 620, ink());
+    bool silent = [state[@"empty"] boolValue];
+    icon(silent ? @"tray" : @"waveform.path", rect(34, 500, 28, 34), accent(), 20);
+    label(silent ? @"Presets" : state[@"name"], rect(69, 499, 143, 36), 14.5, 620, ink());
     icon(@"chevron.down", rect(209, 499, 24, 36), muted(), 13);
-    icon(@"chevron.left", box(Previous), white(.66), 14);
-    icon(@"chevron.right", box(Next), white(.66), 14);
+    icon(@"plus", box(Fresh), hover == Fresh ? ink() : white(.77), 17);
     icon(@"ellipsis", box(More), white(.66), 17);
-    int voices = [state[@"performance"][0] intValue];
+    int voices = silent ? 0 : [state[@"performance"][0] intValue];
     NSString* poly = voices == 1 ? @"Mono" : [NSString stringWithFormat:@"%d voices", voices];
-    centered(count > 0 ? [NSString stringWithFormat:@"%d / %d active", count, voices] : poly,
-             rect(361, 500, 198, 34), 12, 510, white(.45));
+    if (state[@"rootKey"] && !count) {
+        int key = [state[@"rootKey"] intValue];
+        NSArray* names = @[ @"C", @"C#", @"D", @"D#", @"E", @"F", @"F#", @"G", @"G#", @"A", @"A#", @"B" ];
+        poly = [NSString stringWithFormat:@"%@   /   Root %@%d", poly, names[key % 12], key / 12 - 1];
+    }
+    if (activity.length)
+        centered(activity, rect(373, 500, 218, 34), 11.4, 550, accent());
+    else if (!silent)
+        centered(count > 0 ? [NSString stringWithFormat:@"%d / %d active", count, voices] : poly,
+                 rect(366, 500, 188, 34), 12, 510, white(.46));
     bool dry = v[Dry] >= .5f;
     auto dryRect = box(FirstParameter + Dry);
     fill(dryRect, 13, dry ? accent() : white(hover == FirstParameter + Dry ? .13 : .062));
@@ -521,9 +575,13 @@ inline void keyboard(NSDictionary* state, const Values& v, int hover, int root, 
                 gradient(r, 4, down ? rgb(0x9470b7) : rgb(0x15151a), down ? accent() : rgb(0x2e2d34));
                 rim(r, 4, rgb(0x09090d), 1.5);
                 line({r.origin.x + 4, NSMaxY(r) - 5}, {NSMaxX(r) - 4, NSMaxY(r) - 5}, white(.16));
+                if (state[@"rootKey"] && key == [state[@"rootKey"] intValue])
+                    fill(rect(NSMidX(r) - 4, NSMaxY(r) - 12, 8, 3), 1.5, accent());
             } else {
                 gradient(r, 5, down ? rgb(0x9c77c1) : rgb(0xc2c0cb), down ? accent() : rgb(0xeeeef2));
                 fill(rect(r.origin.x + 2, NSMaxY(r) - 3, r.size.width - 4, 2), 1, rgb(0x030303, .14));
+                if (state[@"rootKey"] && key == [state[@"rootKey"] intValue])
+                    fill(rect(NSMidX(r) - 6, NSMaxY(r) - 5, 12, 2.5), 1.25, rgb(0x7449b9));
                 if (key % 12 == 0)
                     centered([NSString stringWithFormat:@"C%d", key / 12 - 1],
                              rect(r.origin.x, 610, r.size.width, 17), 10, 640, rgb(0x54515e, .7));
@@ -621,6 +679,15 @@ inline void hero(NSRect top, NSDictionary* patch, const float* wave, double phas
 
 inline void instrument(NSDictionary* patch, const Values& v, int page, int hover, const float* wave,
                        double phase) {
+    if ([patch[@"empty"] boolValue]) {
+        crystal(phase);
+        centered(@"No sound yet", rect(195, 213, 530, 41), 26, 680, ink(), -.55);
+        centered(@"Describe a sound in Chat or open a saved preset.", rect(150, 266, 620, 24), 14.5, 480,
+                 muted());
+        fill(box(StartDesign), 19, hover == StartDesign ? accent() : ink());
+        centered(@"Create a sound", box(StartDesign), 14, 620, rgb(0x1b1820));
+        return;
+    }
     auto top = rect(28, 77, 864, 133);
     hero(top, patch, wave, phase);
     label(patch[@"name"], rect(51, 96, 353, 42), 29, 650, ink(), NSTextAlignmentLeft, -.9);

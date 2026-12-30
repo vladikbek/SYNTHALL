@@ -20,6 +20,9 @@ grep 'Result:' "$BUILD_DIR/validator.log"
 if grep -E '^ERROR:' "$BUILD_DIR/validator.log"; then exit 1; fi
 "$BUILD_DIR/synthall-host" "$plugin" test
 python3 tests/offline.py
+python3 tests/sound.py
+python3 tests/design.py
+python3 tests/decisions.py
 if [[ "${GUI_TESTS:-0}" == 1 ]]; then
   cmake --build "$BUILD_DIR" --target capture-test capture-fixture --parallel "${JOBS:-6}"
   scripts/test-capture.sh "$BUILD_DIR"

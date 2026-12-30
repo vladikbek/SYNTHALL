@@ -10,6 +10,6 @@ The [MIT license](LICENSE) covers the SYNTHALL source. Dependencies retain their
 
 The bundle contains the SDK notice, the Python license, the Python third-party notices and the Onest license in `Contents/Resources`. The helper uses a custom selection of built-in modules and omits the interactive shell, package installer and site packages. It loads an isolated standard library archive. The SDK, interpreter sources and developer tools are fetched or supplied at build time.
 
-Codex CLI is installed separately. ChatGPT and GPT Image are optional services from OpenAI. A service subscription is separate from this software license. The factory cover images were created with GPT Image. The five factory instrument sources are in `patches/`.
+Codex CLI is installed separately. ChatGPT and GPT Image are optional services from OpenAI. A service subscription is separate from this software license. The screenshots include cover art generated with GPT Image. The offline compatibility fixtures stay in the test host.
 
 VST is a trademark of Steinberg Media Technologies GmbH, registered in Europe and other countries. SYNTHALL is an independent project. Product names identify compatible technologies.

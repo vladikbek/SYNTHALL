@@ -1,5 +1,4 @@
 #include "Plugin.hpp"
-#include "Bank.hpp"
 #include "Bridge.hpp"
 #include "public.sdk/source/main/pluginfactory.h"
 #include "pluginterfaces/base/ustring.h"
@@ -34,27 +33,14 @@ bool writeBytes(IBStream* stream, const void* data, int32 bytes) {
 }
 } // namespace
 
-NSArray<NSDictionary*>* bank() {
-    static NSArray* result = []() -> NSArray* {
-        NSArray* instruments = parseJSON([NSData dataWithBytes:bankData
-                                                        length:sizeof(bankData) - 1])[@"patches"];
-        NSMutableArray* bank = [NSMutableArray array];
-        for (NSDictionary* item in instruments) {
-            NSMutableDictionary* entry = item.mutableCopy;
-            NSURL* url = SAResource([@"Bank/" stringByAppendingString:item[@"coverFile"]]);
-            NSData* jpeg = [NSData dataWithContentsOfURL:url];
-            if (jpeg.length && jpeg.length <= 320000) entry[@"art"] = [jpeg base64EncodedStringWithOptions:0];
-            [entry removeObjectForKey:@"coverFile"];
-            [bank addObject:entry.copy];
-        }
-        return bank.copy;
-    }();
-    return result;
-}
-
 Instrument::Instrument() {
     ui = [NSMutableDictionary dictionary];
-    processContextRequirements.needTempo();
+    processContextRequirements.needTempo()
+        .needProjectTimeMusic()
+        .needBarPositionMusic()
+        .needTimeSignature()
+        .needTransportState()
+        .needCycleMusic();
 }
 
 tresult PLUGIN_API Instrument::initialize(FUnknown* host) {
@@ -68,11 +54,12 @@ tresult PLUGIN_API Instrument::initialize(FUnknown* host) {
         param->setPrecision(1);
         parameters.addParameter(param);
     }
-    return install(bank().firstObject, false) ? kResultOk : kResultFalse;
+    return install(emptyState(), false) ? kResultOk : kResultFalse;
 }
 
 tresult PLUGIN_API Instrument::terminate() {
     ready = false;
+    closeInterface(this);
     return SingleComponentEffect::terminate();
 }
 
@@ -90,6 +77,16 @@ tresult PLUGIN_API Instrument::setupProcessing(ProcessSetup& setup) {
         setup.maxSamplesPerBlock < 0 || canProcessSampleSize(setup.symbolicSampleSize) != kResultTrue)
         return kResultFalse;
     if (SingleComponentEffect::setupProcessing(setup) != kResultOk) return kResultFalse;
+    if (outputRate.exchange(setup.sampleRate) != setup.sampleRate) {
+        std::lock_guard guard(lock);
+        if (patch[@"impulse"]) {
+            // Rebuild rate-dependent kernels while the host is stopped.
+            auto program = std::make_unique<Program>();
+            Values defaults;
+            if (!decode(patch, *program, defaults, setup.sampleRate)) return kResultFalse;
+            exchange.publish(std::move(*program));
+        }
+    }
     engine.prepare(setup.sampleRate);
     ready = true;
     return kResultOk;
@@ -162,10 +159,13 @@ void Instrument::titles(NSDictionary* model, const Values& v) {
 bool Instrument::install(NSDictionary* state, bool notify) {
     auto program = std::make_unique<Program>();
     Values v;
-    NSDictionary* safe = decode(state, *program, v);
+    NSDictionary* safe = decode(state, *program, v, outputRate.load());
     if (!safe) return false;
+    uint32 delay = program->oversampling > 1 ? filterDelay : 0;
+    bool latencyChanged = false;
     {
         std::lock_guard guard(lock);
+        latencyChanged = latency.exchange(delay) != delay;
         patch = safe;
         for (int i = 0; i < NumParams; ++i)
             targets[i].store(v[i], std::memory_order_relaxed);
@@ -175,7 +175,7 @@ bool Instrument::install(NSDictionary* state, bool notify) {
     titles(safe, v);
     if (notify && componentHandler) {
         componentHandler->restartComponent(kParamTitlesChanged | kParamValuesChanged |
-                                           kMidiCCAssignmentChanged);
+                                           kMidiCCAssignmentChanged | (latencyChanged ? kLatencyChanged : 0));
         setDirty(true);
     }
     return true;
@@ -403,6 +403,59 @@ struct Lane {
 };
 } // namespace
 
+void Instrument::readTransport(const ProcessContext* c) noexcept {
+    if (!c) return;
+    auto flags = c->state;
+    if ((flags & ProcessContext::kTempoValid) && std::isfinite(c->tempo) && c->tempo >= 10 && c->tempo <= 999)
+        lastBpm.store(c->tempo, std::memory_order_relaxed);
+    else
+        flags &= ~ProcessContext::kTempoValid;
+    auto valid = [](double x) { return std::isfinite(x) && std::abs(x) < 1.e9; };
+    if ((flags & ProcessContext::kProjectTimeMusicValid) && valid(c->projectTimeMusic))
+        lastBeat.store(c->projectTimeMusic, std::memory_order_relaxed);
+    else
+        flags &= ~ProcessContext::kProjectTimeMusicValid;
+    if ((flags & ProcessContext::kBarPositionValid) && valid(c->barPositionMusic))
+        lastBar.store(c->barPositionMusic, std::memory_order_relaxed);
+    else
+        flags &= ~ProcessContext::kBarPositionValid;
+    if ((flags & ProcessContext::kTimeSigValid) && c->timeSigNumerator > 0 && c->timeSigNumerator <= 64 &&
+        c->timeSigDenominator > 0 && c->timeSigDenominator <= 64) {
+        numerator.store(c->timeSigNumerator, std::memory_order_relaxed);
+        denominator.store(c->timeSigDenominator, std::memory_order_relaxed);
+    } else
+        flags &= ~ProcessContext::kTimeSigValid;
+    if ((flags & ProcessContext::kCycleValid) && valid(c->cycleStartMusic) && valid(c->cycleEndMusic) &&
+        c->cycleEndMusic > c->cycleStartMusic) {
+        cycleStart.store(c->cycleStartMusic, std::memory_order_relaxed);
+        cycleEnd.store(c->cycleEndMusic, std::memory_order_relaxed);
+    } else
+        flags &= ~ProcessContext::kCycleValid;
+    double beats =
+        4. * numerator.load(std::memory_order_relaxed) / denominator.load(std::memory_order_relaxed);
+    engine.transport(lastBpm.load(std::memory_order_relaxed),
+                     flags & ProcessContext::kProjectTimeMusicValid ? c->projectTimeMusic : NAN,
+                     flags & ProcessContext::kBarPositionValid ? c->barPositionMusic : NAN, beats,
+                     flags & ProcessContext::kPlaying);
+    clockFlags.store(flags, std::memory_order_release);
+}
+
+NSDictionary* Instrument::transportInfo() const {
+    auto flags = clockFlags.load(std::memory_order_acquire);
+    NSMutableDictionary* result = [NSMutableDictionary dictionary];
+    if (lastBpm.load() > 0) result[@"bpm"] = @(lastBpm.load());
+    if (flags & ProcessContext::kTimeSigValid) {
+        result[@"numerator"] = @(numerator.load());
+        result[@"denominator"] = @(denominator.load());
+    }
+    if (flags & ProcessContext::kProjectTimeMusicValid) result[@"quarterNotes"] = @(lastBeat.load());
+    if (flags & ProcessContext::kBarPositionValid) result[@"barStart"] = @(lastBar.load());
+    if (flags & ProcessContext::kCycleValid && flags & ProcessContext::kCycleActive)
+        result[@"loop"] = @[ @(cycleStart.load()), @(cycleEnd.load()) ];
+    result[@"playing"] = @((flags & ProcessContext::kPlaying) != 0);
+    return result.copy;
+}
+
 tresult PLUGIN_API Instrument::process(ProcessData& d) {
     if (d.numSamples < 0 || canProcessSampleSize(d.symbolicSampleSize) != kResultTrue)
         return kInvalidArgument;
@@ -415,9 +468,7 @@ tresult PLUGIN_API Instrument::process(ProcessData& d) {
         activeSwitches = incoming->switchMask;
     }
     if (resetRequested.exchange(false)) engine.reset(v);
-    if (d.processContext && (d.processContext->state & ProcessContext::kTempoValid) &&
-        std::isfinite(d.processContext->tempo))
-        engine.tempo = float(std::clamp(d.processContext->tempo, 10., 999.));
+    readTransport(d.processContext);
 
     Lane lanes[NumParams];
     int laneCount = 0;

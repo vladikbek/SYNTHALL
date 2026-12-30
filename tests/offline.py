@@ -53,13 +53,13 @@ def tone(hz=220, seconds=0.62):
 
 
 def bank():
-    for path in sorted((ROOT / "patches").glob("*.py")):
+    for path in sorted((ROOT / "tests" / "fixtures").glob("*.py")):
         title, about, tags, source = path.read_text().split("\n", 3)
         yield compile_patch(source.strip(), title[2:], about[2:], tags=tags[2:].split(", "))
 
 
 class Offline(unittest.TestCase):
-    def test_factory(self):
+    def test_legacy_patches(self):
         sounds = list(bank())
         self.assertEqual(len(sounds), 8)
         for p in sounds:
@@ -95,7 +95,11 @@ class Offline(unittest.TestCase):
                     compile_patch(statement + "\n" + BASIC, "Rejected")
         with self.assertRaises(Invalid):
             compile_patch("x=knob('Ghost',.5)\n" + BASIC, "Unconnected")
-        self.assertIn("error", request("compile", source=BASIC.replace("output(lp", "output(0*lp")))
+        # Conditional or intentionally silent auditions are observations.
+        # The graph itself still has to pass all structural validation.
+        silent = request("compile", source=BASIC.replace("output(lp", "output(0*lp"))
+        self.assertTrue(silent["observations"])
+        self.assertIn("patch", silent)
 
     def test_graphs_are_data(self):
         patch = compile_patch(BASIC, "Basic")
@@ -206,14 +210,14 @@ class Offline(unittest.TestCase):
             ),
             "Side Only",
         )
-        self.assertIn("error", request("audit", patch=cancelled))
+        self.assertIn("left and right cancel in mono", request("audit", patch=cancelled)["observations"])
 
     def test_gain_and_dead_controls(self):
         for replacement in ("x*0", "x*9000"):
             p = compile_patch(BASIC.replace("lp(x,", f"lp({replacement},"), "Overload")
-            self.assertIn("error", request("audit", patch=p))
+            self.assertTrue(request("audit", patch=p)["observations"])
         ghost = compile_patch(BASIC.replace("reverb(room)", "reverb(room*0)"), "Hidden Control")
-        self.assertIn("Room", request("audit", patch=ghost)["error"])
+        self.assertIn("Room", " ".join(request("audit", patch=ghost)["observations"]))
 
 
 if __name__ == "__main__":

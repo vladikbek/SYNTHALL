@@ -44,6 +44,44 @@ inline float advance(float& phase, float step) noexcept {
     phase = fract(value + step);
     return value;
 }
+
+// Keep the same oscillator integration intervals even if a DAW splits a
+// block into 1, 31 or 128 frames. An actual note event can end a tile early.
+// No look-ahead or delayed note start is needed.
+template <int N, class Render>
+inline void modalFrames(ModeHistory& h, ModeView& view, const Voice& voice, Render render) noexcept {
+    auto prepare = [&](int offset) {
+        uint64_t frame = voice.frames + offset;
+        h.phase = frame ? h.phase + double(frame - h.start) * h.increment : 0.;
+        h.start = frame;
+        h.release = voice.releaseFrame;
+        h.note = voice.note;
+        h.increment = render(h.block, offset, frame, h.phase);
+    };
+    if (!voice.frames || voice.frames - h.start >= modeBlock || h.release != voice.releaseFrame ||
+        h.note != voice.note)
+        prepare(0);
+    int skip = int(voice.frames - h.start);
+    if (skip + N <= modeBlock) {
+        view.data = &h.block;
+        view.offset = skip;
+        return;
+    }
+    auto copy = [&](int begin, int dest, int count) {
+        auto part = [&](float* dst, const float* src) { std::copy_n(src + begin, count, dst + dest); };
+        part(view.joined.crossfade, h.block.crossfade);
+        for (int i = 0; i < 2 * parts; ++i) {
+            part(view.joined.signal[i], h.block.signal[i]);
+            part(view.joined.sustain[i], h.block.sustain[i]);
+        }
+    };
+    int first = modeBlock - skip;
+    copy(skip, 0, first);
+    prepare(first);
+    copy(0, first, N - first);
+    view.data = &view.joined;
+    view.offset = 0;
+}
 } // namespace
 
 void Spectra::load(const int16_t* coefficients) {
@@ -94,17 +132,24 @@ float Spectra::level(float position) const noexcept {
 }
 
 float Spectra::partial(int harmonic, float position) const noexcept {
+    if (bank && harmonic > 0) return bank->amplitude(root * harmonic, position);
     if (harmonic < 1 || harmonic > kBins) return 0;
     float t = std::sqrt(unit(position)) * (kFrames - 1);
     int frame = std::min(kFrames - 2, int(t));
     return mix(amplitudes[frame][harmonic - 1], amplitudes[frame + 1][harmonic - 1], t - frame);
 }
 
-float Spectra::sample(float position) const noexcept {
-    if (position < 0 || position >= 1 || pcm.size() < 2) return 0;
-    float p = position * (pcm.size() - 1);
-    auto index = std::min(pcm.size() - 2, size_t(p));
-    return mix(pcm[index], pcm[index + 1], p - index) / 32768.f;
+float Spectra::sample(float position, int side) const noexcept {
+    if (!(position >= 0 && position < 1) || pcm.size() < 2) return 0;
+    auto n = pcm.size() / channels;
+    float p = position * (n - 1);
+    size_t frame = std::min(n - 2, size_t(p));
+    auto read = [&](int ch) {
+        size_t i = frame * channels + ch;
+        return mix(pcm[i], pcm[i + channels], p - frame) / 32768.f;
+    };
+    if (channels == 1) return read(0);
+    return side == -1 ? (read(0) + read(1)) * .5f : read(side);
 }
 
 float Voice::nextRandom() noexcept {
@@ -115,36 +160,39 @@ float Voice::nextRandom() noexcept {
 }
 
 void DelayLine::prepare(int n) {
-    data.resize(n + 4);
+    capacity = n + 4;
+    data.reset(new float[capacity]);
     clear();
 }
 
 void DelayLine::write(float v) noexcept {
     data[head] = bounded(v);
-    if (++head >= int(data.size())) head = 0;
-    if (valid < int(data.size())) ++valid;
+    if (++head >= capacity) head = 0;
+    if (valid < capacity) ++valid;
 }
 
 float DelayLine::read(float delay) const noexcept {
-    float d = clamp(delay, 1.f, float(data.size() - 2));
+    float d = clamp(delay, 1.f, float(capacity - 2));
     int n = int(d);
     if (valid <= n) return 0;
     int i = head - n;
-    if (i < 0) i += int(data.size());
-    return mix(data[i], data[i ? i - 1 : int(data.size()) - 1], d - n);
+    if (i < 0) i += capacity;
+    return mix(data[i], data[i ? i - 1 : capacity - 1], d - n);
 }
 
-void Effects::prepare(float sampleRate) {
-    rate = sampleRate;
+void Effects::prepare(float capacityRate) {
     for (auto& line : delay)
-        line.prepare(int(rate * 1.51f));
+        line.prepare(int(capacityRate * 1.51f));
     for (auto& line : chorus)
-        line.prepare(int(rate * .06f));
+        line.prepare(int(capacityRate * .06f));
+    for (auto& line : tank)
+        line.prepare(int(capacityRate * .061f) + 3);
+}
+void Effects::configure(float sampleRate) noexcept {
+    rate = sampleRate;
     constexpr float lengths[] = {.0297f, .0331f, .0371f, .0411f, .0437f, .0479f, .0531f, .0593f};
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 8; ++i)
         length[i] = std::round(lengths[i] * rate);
-        tank[i].prepare(int(length[i]) + 3);
-    }
     dcRate = std::exp(-tau * 12 / rate);
     lowRate = 1 - std::exp(-tau * 200 / rate);
     highRate = 1 - std::exp(-tau * 4400 / rate);
@@ -194,8 +242,14 @@ Pair Effects::process(Pair in, Pair direct, const Program& patch, int frame, flo
               c = patch.signals[fx.c].sample[frame];
         switch (fx.op) {
         case Fx::Stereo:
-            v = engine.stereo(v, fx);
+            v = engine.stereo(v, fx, frame);
             break;
+        case Fx::Convolve: {
+            auto& filter = *patch.convolver;
+            Pair y{filter.process(0, v.l), filter.process(1, v.r)};
+            v = mix(v, y, unit(a));
+            break;
+        }
         case Fx::Reverb:
             v = verb(v, a, b, c);
             break;
@@ -270,35 +324,68 @@ Pair Effects::process(Pair in, Pair direct, const Program& patch, int frame, flo
         v = {clamp(bounded(v.l), -16.f, 16.f), clamp(bounded(v.r), -16.f, 16.f)};
     }
     v = mix(v, direct, dry);
+    if (patch.matched) {
+        // Preserve phase and the initial sample for a measured voice. The
+        // transparent range extends through full scale on the reference key.
+        return {clamp(v.l * gain, -1.f, 1.f), clamp(v.r * gain, -1.f, 1.f)};
+    }
     dcOut = v - dcIn + dcOut * dcRate;
     dcIn = v;
     return {limit(dcOut.l * gain), limit(dcOut.r * gain)};
 }
 
+void Engine::LowPass::prepare(int multiplier) {
+    // Linear-phase, Blackman-windowed sinc. Both factors have the same
+    // delay in host samples. This is only used when a patch opts in.
+    const int radius = filterDelay * multiplier;
+    double sum = 0;
+    for (int i = -radius; i <= radius; ++i) {
+        double x = double(i) / multiplier;
+        double s = i ? std::sin(std::numbers::pi * .91 * x) / (std::numbers::pi * x) : .91;
+        double w = .42 + .5 * std::cos(std::numbers::pi * i / radius) +
+                   .08 * std::cos(2 * std::numbers::pi * i / radius);
+        sum += s * w;
+        taps[i + radius] = float(s * w);
+    }
+    for (auto& x : taps)
+        x /= float(sum);
+}
 void Engine::prepare(double sampleRate) {
-    rate = float(clamp(sampleRate, 1000., 1536000.));
+    hostRate = float(clamp(sampleRate, 1000., 1536000.));
+    twice.prepare(2);
+    fourfold.prepare(4);
+    if (!echoMemory) echoMemory.reset(new float[echoCapacity]);
+    effects.prepare(hostRate * maxFactor);
+    for (auto& line : taps)
+        line.prepare(int(hostRate * maxFactor * 2));
+    configure(program ? program->oversampling : 1);
+    reset(current);
+}
+void Engine::configure(int multiplier) noexcept {
+    factor = multiplier;
+    rate = hostRate * multiplier;
+    effects.configure(rate);
     step = 1.f / rate;
     smoothing = 1 - std::exp(-step / .003f);
     stealFade = std::exp(-step / .0015f);
     for (int i = 0; i < 7; ++i)
         bandFilters[i] = 1 - std::exp(-tau * (130 << i) * step);
-    if (!echoMemory) echoMemory.reset(new float[echoCapacity]);
-    effects.prepare(rate);
-    for (auto& line : taps)
-        line.prepare(int(rate * 2));
-    reset(current);
 }
-
 void Engine::reset(const Values& parameters) noexcept {
     current = parameters;
+    head = 0;
+    down.fill({});
     reusable = 0;
     for (auto& v : voices)
         v.stage = Voice::Off;
     serial = 0;
     heldCount = 0;
     priorPitch = 0;
+    beat = barStart = 0;
+    playing = false;
     pedal = current[Sustain] >= .5f;
     effects.reset();
+    if (program && program->convolver) program->convolver->reset();
     bus = {};
     bus.rng = 13753;
     if (nodeMemory && program) {
@@ -312,9 +399,24 @@ void Engine::reset(const Values& parameters) noexcept {
     fadeLeft = 0;
 }
 
+void Engine::transport(double bpm, double ppq, double downbeat, double beats, bool running) noexcept {
+    if (std::isfinite(bpm) && bpm >= 10 && bpm <= 999) tempo = float(bpm);
+    if (std::isfinite(beats) && beats > .01 && beats <= 128) barLength = beats;
+    if (running && std::isfinite(ppq)) {
+        beat = ppq;
+        barStart = std::isfinite(downbeat) ? downbeat : std::floor(ppq / barLength) * barLength;
+    }
+    if (!running && playing) {
+        allNotesOff(false);
+        priorPitch = 0;
+    }
+    playing = running;
+}
+
 void Engine::load(const Program* patch, const Values& parameters) noexcept {
     auto before = lastOutput;
     program = patch;
+    if ((patch ? patch->oversampling : 1) != factor) configure(patch ? patch->oversampling : 1);
     nodeMemory = patch ? patch->state.get() : nullptr;
     values = patch ? patch->signals.get() : nullptr;
     reset(parameters);
@@ -334,14 +436,34 @@ void Engine::noteOn(int channel, int pitch, float velocity, int id, float tuning
     float hz = 440 * std::exp2((pitch - 69 + .01f * cents) / 12);
     Key key{channel, pitch, id, unit(velocity), hz};
     if (!program || !nodeMemory) return;
+    // Hosts can reissue an active note while editing its velocity. Replace
+    // its key rather than pushing a second entry that no note-off can clear.
+    auto sameKey = [&](int ch, int note, int noteId) {
+        return ch == channel && ((id >= 0 && noteId >= 0) ? noteId == id : note == pitch);
+    };
     if (program->voiceCount == 1) {
+        bool repeated = false;
+        for (int i = heldCount - 1; i >= 0; --i) {
+            auto k = held[i];
+            if (!sameKey(k.channel, k.note, k.id)) continue;
+            repeated |= i == heldCount - 1;
+            std::move(held.begin() + i + 1, held.begin() + heldCount, held.begin() + i);
+            --heldCount;
+        }
         if (heldCount == int(held.size())) {
             std::move(held.begin() + 1, held.end(), held.begin());
             --heldCount;
         }
         held[heldCount++] = key;
-        start(voices.front(), key, heldCount > 1);
+        start(voices.front(), key, heldCount > 1 && !repeated);
         return;
+    }
+    for (int i = 0; i < program->voiceCount; ++i) {
+        auto& v = voices[i];
+        if ((v.down || v.deferred) && v.stage != Voice::Off && sameKey(v.channel, v.note, v.id)) {
+            start(v, key, false);
+            return;
+        }
     }
     Voice* selected = nullptr;
     for (int i = 0; i < program->voiceCount; ++i) {
@@ -359,7 +481,7 @@ void Engine::noteOn(int channel, int pitch, float velocity, int id, float tuning
 }
 
 void Engine::start(Voice& v, Key key, bool connected) noexcept {
-    float from = connected ? v.hz : priorPitch;
+    float from = connected ? v.hz : (program->legato ? key.hz : priorPitch);
     if (!(program->legato && connected && v.stage != Voice::Off && v.stage != Voice::Release)) {
         if (v.stage != Voice::Off) retiring = retiring + v.last;
         v = {};
@@ -374,6 +496,7 @@ void Engine::start(Voice& v, Key key, bool connected) noexcept {
     v.note = key.note;
     v.channel = key.channel;
     v.down = true;
+    v.pendingRelease = false;
     v.deferred = false;
     v.velocity = key.velocity;
     v.slide = v.pressure = v.lift = 0;
@@ -385,19 +508,25 @@ void Engine::start(Voice& v, Key key, bool connected) noexcept {
 }
 
 void Engine::release(Voice& v) noexcept {
+    v.pendingRelease = false;
     v.deferred = false;
     v.down = false;
     if (v.stage == Voice::Release || v.stage == Voice::Off) return;
     v.stage = Voice::Release;
+    v.releaseFrame = v.frames;
     v.releaseStart = v.level;
     v.releaseTime = 0;
 }
 
 void Engine::noteOff(int channel, int pitch, int id, float lift) noexcept {
+    auto matches = [&](int ch, int key, int noteId) {
+        if (ch != channel || (pitch >= 0 && key != pitch)) return false;
+        return id < 0 || noteId < 0 || id == noteId;
+    };
     if (program && program->voiceCount == 1) {
         for (int i = 0; i < heldCount; ++i) {
             const auto& k = held[i];
-            if (k.channel != channel || (id >= 0 ? k.id != id : k.note != pitch)) continue;
+            if (!matches(k.channel, k.note, k.id)) continue;
             std::move(held.begin() + i + 1, held.begin() + heldCount, held.begin() + i);
             --heldCount;
             if (i < heldCount) return;
@@ -411,13 +540,15 @@ void Engine::noteOff(int channel, int pitch, int id, float lift) noexcept {
     Voice* oldest = nullptr;
     for (auto& v : voices) {
         if (!v.down || v.stage == Voice::Off || v.channel != channel) continue;
-        if ((id >= 0 ? v.id == id : v.note == pitch) && (!oldest || v.serial < oldest->serial)) oldest = &v;
+        if (matches(v.channel, v.note, v.id) && (!oldest || v.serial < oldest->serial)) oldest = &v;
     }
     if (oldest) {
         oldest->lift = unit(bounded(lift));
         oldest->down = false;
         if (pedal)
             oldest->deferred = true;
+        else if (program && program->hasMinimum)
+            oldest->pendingRelease = true;
         else
             release(*oldest);
     }
@@ -427,7 +558,7 @@ void Engine::expression(int id, int kind, float normalized) noexcept {
     if (id < 0 || !std::isfinite(normalized)) return;
     float x = unit(normalized);
     for (auto& v : voices)
-        if (v.stage != Voice::Off && v.id == id) {
+        if (v.stage != Voice::Off && v.stage != Voice::Release && v.id == id) {
             switch (kind) {
             case 0:
                 v.volume = 4 * x;
@@ -457,7 +588,13 @@ void Engine::polyPressure(int channel, int pitch, int id, float value) noexcept 
 void Engine::pedalChange(bool isDown) noexcept {
     if (pedal && !isDown)
         for (auto& v : voices)
-            if (v.deferred) release(v);
+            if (v.deferred) {
+                if (program && program->hasMinimum) {
+                    v.pendingRelease = true;
+                    v.deferred = false;
+                } else
+                    release(v);
+            }
     pedal = isDown;
 }
 
@@ -503,13 +640,13 @@ void Engine::voiceSend(Voice& voice, int slot, float value) noexcept {
 // Dispatch once per instruction for a short run of samples. Each lane is still
 // a sample at the host's time. Stateful calculations advance in order. Feedback
 // graphs use the same evaluator with N=1 to preserve their one-sample latency.
-template <int N> void Engine::evaluate(const Node* nodes, int count, Voice* v) noexcept {
+template <int N> void Engine::evaluate(const Node* nodes, int count, Voice* v, int frame) noexcept {
     for (int i = 0; i < count; ++i) {
         const Node& n = nodes[i];
         float* __restrict dst = values[n.dst].sample;
-        const float* a = values[n.a].sample;
-        const float* b = values[n.b].sample;
-        const float* c = values[n.c].sample;
+        const float* a = values[n.a].sample + ((n.perFrame & 1) ? frame : 0);
+        const float* b = values[n.b].sample + ((n.perFrame & 2) ? frame : 0);
+        const float* c = values[n.c].sample + ((n.perFrame & 4) ? frame : 0);
         auto calc = [&](auto formula) {
             for (int j = 0; j < N; ++j)
                 dst[j] = bounded(formula(j));
@@ -521,6 +658,28 @@ template <int N> void Engine::evaluate(const Node* nodes, int count, Voice* v) n
             break;
         case Op::Control:
             calc([&](int j) { return controls[j][n.a]; });
+            break;
+        case Op::Beat:
+        case Op::BarPhase:
+        case Op::Sync: {
+            double inc = tempo / (60. * rate);
+            calc([&](int j) {
+                double ppq = beat + (frame + j) * inc;
+                if (n.op == Op::Beat) return float(ppq);
+                if (n.op == Op::BarPhase) {
+                    double turns = (ppq - barStart) / barLength;
+                    return float(turns - std::floor(turns));
+                }
+                double ph = ppq / std::max(.001, double(a[j])) + b[j];
+                return float(std::sin((ph - std::floor(ph)) * 2 * std::numbers::pi));
+            });
+            break;
+        }
+        case Op::BarBeats:
+            fill(float(barLength));
+            break;
+        case Op::Playing:
+            fill(playing ? 1.f : 0.f);
             break;
         case Op::Tempo:
             fill(tempo);
@@ -807,19 +966,100 @@ template <int N> void Engine::evaluate(const Node* nodes, int count, Voice* v) n
         case Op::Contour:
             calc([&](int j) { return program->spectral[int(b[j])]->level(a[j]); });
             break;
-        case Op::SampleAt:
-            calc([&](int j) { return program->spectral[int(b[j])]->sample(a[j]); });
+        case Op::SampleAt: {
+            const int slot = int(b[0]);
+            calc([&](int j) { return program->spectral[slot % 4]->sample(a[j], slot / 4 - 1); });
             break;
+        }
+        case Op::Lookup: {
+            auto& table = program->curves[int(b[0])];
+            calc([&](int j) {
+                float pos = unit(a[j]) * (table.size() - 1);
+                auto i = std::min(size_t(pos), table.size() - 2);
+                return mix(table[i], table[i + 1], pos - i);
+            });
+            break;
+        }
+        case Op::Latch: {
+            auto& s = v->state[n.state];
+            calc([&](int j) {
+                if (!s.z || b[j] < s.y) s.x = a[j];
+                s.z = 1;
+                s.y = b[j];
+                return s.x;
+            });
+            break;
+        }
+        case Op::Integrator: {
+            auto& s = v->state[n.state];
+            calc([&](int j) {
+                if (!s.z || b[j] < s.z - 1) s.x = s.y = 0;
+                s.z = unit(b[j]) + 1;
+                float value = s.x;
+                float change = a[j] * step - s.y;
+                float next = bounded(s.x + change);
+                s.y = (next - s.x) - change;
+                s.x = next;
+                return value;
+            });
+            break;
+        }
+        case Op::Strength: {
+            const auto& model = *program->spectral[int(c[0])]->bank;
+            calc([&](int j) { return model.amplitude(a[j], b[j]); });
+            break;
+        }
+        case Op::TimedModes:
+        case Op::Resonances: {
+            auto& view = program->banks[n.bankOutput];
+            int which = int(c[0]);
+            if (n.leader) {
+                auto& h = program->histories[(v - voices.data()) * program->bankCount + n.bankOutput];
+                modalFrames<N>(h, view, *v, [&](ModeOutput& bank, int j, uint64_t clock, double phi) {
+                    double hz = clamp(a[j], 0.f, rate * .49f);
+                    const auto& material = program->materials[which / 8];
+                    double position = n.op == Op::TimedModes ? values[n.d].sample[j] : double(clock) / rate;
+                    material.synthesize(bank, modeBlock, rate, v->note, position, phi, hz, unit(b[j]),
+                                        v->random);
+                    return hz / rate;
+                });
+            }
+            calc([&](int j) { return view.data->signal[which % 8][j + view.offset]; });
+            break;
+        }
+        case Op::Spectrum: {
+            auto& source = *program->spectral[int(b[0]) / (2 * parts)];
+            auto& view = program->banks[n.bankOutput];
+            const int part = int(b[0]) % (2 * parts);
+            if (n.leader) {
+                auto& h = program->histories[(v - voices.data()) * program->bankCount + n.bankOutput];
+                modalFrames<N>(h, view, *v, [&](ModeOutput& bank, int j, uint64_t clock, double phi) {
+                    double ratio = clamp(a[j] / source.anchor, 0.f, 256.f);
+                    if (std::abs(ratio - 1) < 1.e-6) ratio = 1.;
+                    source.bank->synthesize(bank, modeBlock, rate, clock, v->releaseFrame, phi, ratio - 1);
+                    return (ratio - 1) / rate;
+                });
+            }
+            calc([&](int j) {
+                int i = j + view.offset;
+                float sustain = unit(c[j]) * view.data->crossfade[i];
+                return mix(view.data->signal[part][i], view.data->sustain[part][i], sustain);
+            });
+            break;
+        }
         case Op::Sample: {
             auto& s = v->state[n.state];
-            const auto& sample = *program->spectral[int(b[0])];
+            const int slot = int(b[0]);
+            const auto& sample = *program->spectral[slot % 4];
             calc([&](int j) {
                 if (!s.z) {
                     s.x = unit(c[j]);
                     s.z = 1;
                 }
-                float x = sample.sample(s.x);
-                float increment = (a[j] / sample.root) * 24000.f * step / sample.pcm.size() - s.y;
+                float x = sample.sample(s.x, slot / 4 - 1);
+                float increment =
+                    (a[j] / sample.root) * sample.pcmRate * step / (sample.pcm.size() / sample.channels) -
+                    s.y;
                 float next = s.x + increment;
                 s.y = (next - s.x) - increment;
                 s.x = next;
@@ -831,18 +1071,20 @@ template <int N> void Engine::evaluate(const Node* nodes, int count, Voice* v) n
     }
 }
 
-Pair Engine::stereo(Pair input, const Effect& fx) noexcept {
+Pair Engine::stereo(Pair input, const Effect& fx, int frame) noexcept {
     bus.last = input;
     age[0] = float(bus.age);
     frequency[0] = 0;
-    evaluate<1>(program->post.data(), program->postCount, &bus);
+    evaluate<1>(program->post.data(), program->postCount, &bus, frame);
     bus.age += step;
-    return {values[fx.a].sample[0], values[fx.b].sample[0]};
+    return {values[fx.a].sample[(fx.perFrame & 1) ? frame : 0],
+            values[fx.b].sample[(fx.perFrame & 2) ? frame : 0]};
 }
 
 Pair Engine::envelope(Voice& v, int frame, Pair& direct) noexcept {
     const auto& out = program->out;
-    float a = clamp(values[out[2]].sample[frame], .0005f, 15.f);
+    if (v.pendingRelease && v.age >= clamp(values[program->minimum].sample[frame], 0.f, 8.f)) release(v);
+    float a = clamp(values[out[2]].sample[frame], program->matched ? step : .0005f, 15.f);
     float d = clamp(values[out[3]].sample[frame], .001f, 20.f);
     float s = unit(values[out[4]].sample[frame]);
     float r = clamp(values[out[5]].sample[frame], .003f, 20.f);
@@ -870,9 +1112,12 @@ Pair Engine::envelope(Voice& v, int frame, Pair& direct) noexcept {
     default:
         return {};
     }
+    ++v.frames;
     v.age += step;
     float gain = clamp(values[out[6]].sample[frame], 0.f, 4.f) * v.level *
-                 mix(1, v.velocity, unit(values[program->performance[2]].sample[frame])) * v.volume;
+                 mix(1, program->matched ? std::min(v.velocity * 1.27f, 1.f) : v.velocity,
+                     unit(values[program->performance[2]].sample[frame])) *
+                 v.volume;
     v.last =
         Pair{clamp(values[out[0]].sample[frame], -4.f, 4.f), clamp(values[out[1]].sample[frame], -4.f, 4.f)} *
         gain;
@@ -891,7 +1136,7 @@ template <int N> void Engine::render(const Values* target, Pair* out) noexcept {
         return;
     }
     Pair direct[N]{};
-    bool changed = previousTempo != tempo;
+    bool changed = program->clocked || previousTempo != tempo;
     previousTempo = tempo;
     for (int j = 0; j < N; ++j) {
         for (int i = 0; i < NumParams; ++i) {
@@ -915,9 +1160,11 @@ template <int N> void Engine::render(const Values* target, Pair* out) noexcept {
                                        clamp(values[program->performance[1]].sample[j], 0.f, 96.f) / 6);
         reusable = changed ? 0 : N;
     }
+    int sounding = 0;
     for (int voice = 0; voice < program->voiceCount; ++voice) {
         Voice& v = voices[voice];
         if (v.stage == Voice::Off) continue;
+        ++sounding;
         double t = v.age;
         for (int j = 0; j < N; ++j) {
             if (v.hz != v.destination) {
@@ -939,31 +1186,66 @@ template <int N> void Engine::render(const Values* target, Pair* out) noexcept {
             out[j] = out[j] + envelope(v, j, direct[j]);
     }
     for (int j = 0; j < N; ++j) {
-        float amplitude = controls[j][Master] * controls[j][Master] * 1.6f;
+        float amplitude = controls[j][Master] * controls[j][Master] * 1.6f * program->trim;
+        if (program->matched) {
+            const auto& bank = *program->spectral[0]->bank;
+            amplitude *= (rate == bank.sampleRate ? bank.nativeGain : bank.convertedGain) / .558f;
+        }
         lastOutput = effects.process(out[j] * .62f, (program->hasDirect ? direct[j] : out[j]) * .62f,
                                      *program, j, amplitude, controls[j][Dry], *this);
+        if (program->matched && sounding > 1) {
+            lastOutput = {limit(lastOutput.l), limit(lastOutput.r)};
+        }
         if (fadeLeft > 0) {
             lastOutput = mix(lastOutput, swapTail, fadeLeft / 128.f);
             --fadeLeft;
         }
         out[j] = lastOutput;
     }
+    beat += double(N) * tempo / (60. * rate);
 }
 
 Pair Engine::tick(const Values& target) noexcept {
     Pair sample;
-    pedalChange(target[Sustain] >= .5f);
-    render<1>(&target, &sample);
+    process(&target, &sample, 1);
     return sample;
 }
-
-void Engine::process(const Values* target, Pair* out, int count) noexcept {
+void Engine::processInternal(const Values* target, Pair* out, int count) noexcept {
     int i = 0;
     if (program && !program->serialFeedback) {
         for (; i + tileSize <= count; i += tileSize)
             render<tileSize>(target + i, out + i);
     }
-    for (; i < count; ++i)
-        out[i] = tick(target[i]);
+    for (; i < count; ++i) {
+        pedalChange(target[i][Sustain] >= .5f);
+        render<1>(target + i, out + i);
+    }
+}
+void Engine::process(const Values* target, Pair* out, int count) noexcept {
+    if (factor == 1) {
+        processInternal(target, out, count);
+        return;
+    }
+    std::array<Values, tileSize> expanded;
+    Pair chunk[tileSize];
+    const auto& coefficients = (factor == 2 ? twice : fourfold).taps;
+    while (count > 0) {
+        int n = std::min(count, tileSize / factor);
+        for (int i = 0; i < n; ++i)
+            std::fill_n(expanded.data() + i * factor, factor, target[i]);
+        processInternal(expanded.data(), chunk, n * factor);
+        for (int i = 0; i < n * factor; ++i) {
+            down[head] = chunk[i];
+            if (i % factor == 0) {
+                Pair sample{};
+                for (int tap = 0; tap <= 2 * factor * filterDelay; ++tap)
+                    sample = sample + down[(head - tap) & 255] * coefficients[tap];
+                *out++ = {clamp(sample.l, -1.f, 1.f), clamp(sample.r, -1.f, 1.f)};
+            }
+            head = (head + 1) & 255;
+        }
+        count -= n;
+        target += n;
+    }
 }
 } // namespace synth

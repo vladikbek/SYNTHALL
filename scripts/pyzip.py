@@ -9,6 +9,8 @@ dest = Path(sys.argv[2])
 app = Path(__file__).resolve().parents[1] / "python"
 dest.parent.mkdir(exist_ok=True, parents=True)
 with zipfile.ZipFile(dest, "w") as archive:
+    guide = app.parent / "docs" / "designer.md"
+    archive.writestr(zipfile.ZipInfo(guide.name), guide.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
     # Use source modules, so the build Python need not match embedded CPython.
     for root in (source, app):
         for path in sorted(root.rglob("*.py")):

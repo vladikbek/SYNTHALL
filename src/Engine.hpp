@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Modes.hpp"
+#include "Convolution.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -21,8 +23,10 @@ struct Spectra {
     std::array<std::array<float, 8>, kFrames> residual{};
     bool hasResidual = false;
     std::vector<int16_t> pcm;
-    float root = 440.f;
-    float sample(float position) const noexcept;
+    float root = 440.f, anchor = 440.f;
+    std::unique_ptr<SpectralBank> bank;
+    int channels = 1, pcmRate = 24000;
+    float sample(float position, int side = -1) const noexcept;
     void load(const int16_t* coefficients);
     float read(float phase, float position, float cyclesPerSample) const noexcept;
     float level(float position) const noexcept;
@@ -33,6 +37,11 @@ enum class Op : uint8_t {
     Const,
     Control,
     Tempo,
+    Beat,
+    BarPhase,
+    BarBeats,
+    Playing,
+    Sync,
     Wheel,
     Pressure,
     Bend,
@@ -101,20 +110,44 @@ enum class Op : uint8_t {
     Send,
     Partial,
     Resonator,
-    Residual
+    Residual,
+    Spectrum,
+    Strength,
+    Resonances,
+    TimedModes,
+    Latch,
+    Integrator,
+    Lookup
 };
-enum class Fx : uint8_t { Reverb, Delay, Chorus, Drive, Width, Compress, Crush, EQ, Phaser, Stereo, Count };
+enum class Fx : uint8_t {
+    Reverb,
+    Delay,
+    Chorus,
+    Drive,
+    Width,
+    Compress,
+    Crush,
+    EQ,
+    Phaser,
+    Stereo,
+    Convolve,
+    Count
+};
 struct Node {
     Op op{};
-    Index a{}, b{}, c{}, dst{};
+    Index a{}, b{}, c{}, d{}, dst{};
     uint32_t state{};
+    Index bankOutput{};
+    bool leader = false;
+    uint8_t perFrame = 0;
     float value{};
 };
 struct Effect {
     Fx op{};
     Index a{}, b{}, c{};
+    uint8_t perFrame = 0;
 };
-constexpr int tileSize = 16;
+constexpr int tileSize = modeBlock;
 struct alignas(64) Signal {
     float sample[tileSize];
 };
@@ -122,14 +155,30 @@ struct Cell {
     float x, y, z;
     uint32_t rng;
 };
+// A spectral tile belongs to one voice, not to a host buffer. All banks
+// with common inputs share the same phase and prepared samples.
+struct ModeHistory {
+    ModeOutput block;
+    uint64_t start{}, release{};
+    int note{-1};
+    double phase{}, increment{};
+};
+struct ModeView {
+    ModeOutput joined;
+    const ModeOutput* data{};
+    int offset{};
+};
 struct Program {
     // Each installed program owns the exact working set provisioned by its
     // decoder. Ownership moves across the three-slot exchange, never shared
     // between audio engines or allocated inside the processing loop.
     std::unique_ptr<Cell[]> state;
     std::unique_ptr<Signal[]> signals;
+    std::unique_ptr<ModeHistory[]> histories;
+    std::unique_ptr<ModeView[]> banks;
+    int bankCount{};
     int voiceStride{}, busCells{};
-    bool serialFeedback{};
+    bool serialFeedback{}, clocked{};
     std::vector<Node> global, local, post;
     std::array<Index, 7> out{};
     std::array<Index, 2> direct{};
@@ -137,12 +186,19 @@ struct Program {
     std::array<Effect, int(Fx::Count)> effects{};
     int globalCount{}, localCount{}, postCount{}, fxCount{};
     uint32_t switchMask{};
+    float trim = 1;
+    int oversampling = 1;
+    bool matched = false, hasMinimum = false;
+    Index minimum = 0;
     std::array<Index, 3> performance{};
     int voiceCount = 16;
     int voiceTaps = 0;
     std::array<int, kDelaySlots> tapIndex{};
     bool legato{}, wheelAssigned{};
     std::array<std::shared_ptr<const Spectra>, 132> spectral{};
+    std::vector<Material> materials;
+    std::vector<std::vector<float>> curves;
+    std::unique_ptr<Convolution> convolver;
 };
 
 // One serialized producer and one audio reader. Each owns a private slot.
@@ -181,10 +237,11 @@ struct Voice {
     std::array<Ring, kDelaySlots> delays{};
     int id{}, note{}, channel{};
     Stage stage = Off;
-    bool deferred = false, down = false;
+    bool deferred = false, down = false, pendingRelease = false;
     uint64_t serial{};
     uint32_t rng{};
     double age{};
+    uint64_t frames{}, releaseFrame = UINT64_MAX;
     float hz{}, destination{}, velocity{}, lift{}, slide{}, tuning = 1.f, volume = 1.f, pan = .5f;
     float glideStart{}, glideElapsed{};
     float level{}, random{}, pressure{}, releaseStart{}, releaseTime{};
@@ -194,8 +251,8 @@ struct Voice {
 };
 
 class DelayLine {
-    std::vector<float> data;
-    int head = 0, valid = 0;
+    std::unique_ptr<float[]> data;
+    int head = 0, valid = 0, capacity = 0;
 
   public:
     void prepare(int n);
@@ -218,13 +275,27 @@ class Effects {
     Pair verb(Pair in, float mix, float size, float damp) noexcept;
 
   public:
-    void prepare(float sampleRate);
+    void prepare(float capacityRate);
+    void configure(float sampleRate) noexcept;
     void reset() noexcept;
     Pair process(Pair in, Pair direct, const Program& patch, int frame, float gain, float dry,
                  Engine& engine) noexcept;
 };
 
+constexpr int filterDelay = 16;
+constexpr int maxFactor = 4;
 class Engine {
+    float hostRate = 48000;
+    int factor = 1;
+    struct LowPass {
+        std::array<float, 2 * maxFactor * filterDelay + 1> taps{};
+        void prepare(int factor);
+    };
+    LowPass twice, fourfold;
+    std::array<Pair, 256> down{};
+    int head = 0;
+    void configure(int multiplier) noexcept;
+    void processInternal(const Values* target, Pair* out, int count) noexcept;
     float rate = 48000, step = 1.f / 48000, smoothing = .01f;
     const Program* program = nullptr;
     std::array<Voice, kMaxVoices> voices{};
@@ -260,13 +331,18 @@ class Engine {
     Signal* values = nullptr;
     void release(Voice& v) noexcept;
     void start(Voice& v, Key key, bool connected) noexcept;
-    template <int N> void evaluate(const Node* nodes, int count, Voice* voice) noexcept;
+    template <int N> void evaluate(const Node* nodes, int count, Voice* voice, int frame = 0) noexcept;
     template <int N> void render(const Values* target, Pair* out) noexcept;
     Pair envelope(Voice& voice, int frame, Pair& direct) noexcept;
 
   public:
-    Pair stereo(Pair input, const Effect& fx) noexcept;
+    Pair stereo(Pair input, const Effect& fx, int frame) noexcept;
     float tempo = 120;
+    // Host position and meter are in quarter notes. Without a running
+    // transport, a local clock keeps the instrument playable.
+    double beat = 0, barStart = 0, barLength = 4;
+    bool playing = false;
+    void transport(double bpm, double ppq, double downbeat, double beats, bool running) noexcept;
     void prepare(double sampleRate);
     void load(const Program* patch, const Values& parameters) noexcept;
     void reset(const Values& parameters) noexcept;

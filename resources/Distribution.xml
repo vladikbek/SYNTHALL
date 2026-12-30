@@ -13,5 +13,5 @@
   <choice id="instrument" title="SYNTHALL VST3" visible="false">
     <pkg-ref id="audio.synthall.instrument"/>
   </choice>
-  <pkg-ref id="audio.synthall.instrument" version="1.0.0" onConclusion="none">#Instrument.pkg</pkg-ref>
+  <pkg-ref id="audio.synthall.instrument" version="1.1.0" onConclusion="none">#Instrument.pkg</pkg-ref>
 </installer-gui-script>

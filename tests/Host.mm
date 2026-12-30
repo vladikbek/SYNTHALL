@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 #include <zlib.h>
+#include "Fixtures.hpp"
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -155,7 +156,7 @@ struct Host {
     }
     void json(NSDictionary* patch) {
         auto* data = [NSJSONSerialization dataWithJSONObject:patch options:0 error:nil];
-        CHECK(data && data.length < 3 * 1024 * 1024);
+        CHECK(data && data.length <= 40 * 1024 * 1024);
         uint32_t header[] = {
             0x314E5953, uint32_t(data.length),
             uint32_t(crc32(0, static_cast<const Bytef*>(data.bytes), uint32_t(data.length)))};
@@ -194,7 +195,8 @@ struct Host {
         OK(q->addPoint(offset, value, index));
     }
     template <class T>
-    void run(int n, T* left, T* right, EventList& midi, ParameterChanges& params, EventList* out = nullptr) {
+    void run(int n, T* left, T* right, EventList& midi, ParameterChanges& params, EventList* out = nullptr,
+             const ProcessContext* position = nullptr) {
         T* channels[] = {left, right};
         AudioBusBuffers output;
         output.numChannels = 2;
@@ -214,6 +216,7 @@ struct Host {
         data.inputParameterChanges = &params;
         data.inputEvents = &midi;
         data.outputEvents = out;
+        if (position) context = *position;
         data.processContext = &context;
         OK(audio->process(data));
     }
@@ -269,7 +272,99 @@ void writeAudio(const Audio& y, NSString* path) {
     printf("Rendered %zu stereo frames, RMS %.6f\n", y.size() / 2, level);
 }
 
+NSDictionary* fixture(int index) {
+    static NSArray* items = []() -> NSArray* {
+        NSData* data = [NSData dataWithBytes:fixtureData length:sizeof(fixtureData) - 1];
+        return [NSJSONSerialization JSONObjectWithData:data options:0 error:nil][@"patches"];
+    }();
+    return items[index];
+}
+
+void noteEdits(Host& h) {
+    for (int fixtureIndex : {8, 9}) {
+        h.json(fixture(fixtureIndex));
+        for (int mode = 0; mode < 5; ++mode) {
+            h.reset();
+            EventList events;
+            ParameterChanges changes(8);
+            float l[64], r[64];
+            const int id = mode == 1 ? -1 : 27;
+            double square = 0;
+            for (int i = 0; i < 520; ++i) {
+                events.clear();
+                if (i == 0) Host::note(events, 48, 0, true, .38f, id);
+                if (i == 37) Host::note(events, mode == 2 ? 55 : 48, 17, true, .91f, id);
+                if (mode == 2 && i == 38) Host::note(events, 48, 9, false, 0, id);
+                if (i == 110) Host::note(events, mode == 2 ? 55 : 48, 27, mode == 4, 0, id);
+                if (mode == 3 && i == 130) Host::note(events, 57, 5, true, .56f, 42);
+                if (mode == 3 && i == 160) Host::note(events, 57, 7, false, 0, 42);
+                h.run(64, l, r, events, changes);
+                if (i == 104) CHECK(rms(Audio(l, l + 64)) > .01);
+                if (i > 400)
+                    for (float v : l)
+                        square += v * v;
+            }
+            CHECK(square < 1.e-12);
+        }
+    }
+    printf("Velocity edits, idless retriggers, stale note-offs and key changes passed\n");
+}
+
+void clockTest(Host& h) {
+    h.json(fixture(10));
+    auto take = [&](double bpm, double ppq, int numerator, int denominator, int buffer) {
+        ProcessContext ctx{};
+        ctx.sampleRate = rate;
+        ctx.tempo = bpm;
+        ctx.state = ProcessContext::kTempoValid | ProcessContext::kProjectTimeMusicValid |
+                    ProcessContext::kBarPositionValid | ProcessContext::kTimeSigValid |
+                    ProcessContext::kPlaying;
+        ctx.timeSigNumerator = numerator;
+        ctx.timeSigDenominator = denominator;
+        Audio result;
+        h.reset();
+        EventList events;
+        ParameterChanges changes(2);
+        for (int i = 0; i < 24000; i += buffer) {
+            int n = std::min(24000 - i, buffer);
+            ctx.projectTimeMusic = ppq + double(i) * bpm / (60 * rate);
+            double bar = 4. * numerator / denominator;
+            ctx.barPositionMusic = std::floor(ctx.projectTimeMusic / bar) * bar;
+            events.clear();
+            if (!i) Host::note(events, 60, 9, true, .88f, 33);
+            float l[512], r[512];
+            h.run(n, l, r, events, changes, nullptr, &ctx);
+            result.insert(result.end(), l, l + n);
+        }
+        return result;
+    };
+    auto base = take(120, 4, 4, 4, 64);
+    CHECK(diff(base, take(120, 4, 4, 4, 17)) < 2.e-6);
+    CHECK(diff(base, take(120, 8, 4, 4, 128)) < 2.e-6);
+    CHECK(diff(base, take(87, 4, 4, 4, 64)) > .001);
+    CHECK(diff(base, take(120, 4.25, 4, 4, 64)) > .001);
+    CHECK(diff(base, take(120, 4, 7, 8, 64)) > .0001);
+    printf("Project position, tempo, meter, seek and block size passed\n");
+}
+
 void test(Host& h) {
+    auto* empty = h.state();
+    CHECK([h.patch()[@"empty"] boolValue]);
+    CHECK(rms(h.play()) == 0);
+    noteEdits(h);
+    clockTest(h);
+    CHECK(h.restore(empty));
+    CHECK(rms(h.play(48, .9, 12000, 4)) == 0);
+    CHECK(h.audio->getLatencySamples() == 0);
+    for (int rate : {2, 4}) {
+        NSMutableDictionary* over = [fixture(0) mutableCopy];
+        over[@"oversampling"] = @(rate);
+        h.json(over);
+        CHECK(h.audio->getLatencySamples() == 16);
+        CHECK(rms(h.play()) > .001);
+    }
+    h.json(fixture(0));
+    CHECK(h.audio->getLatencySamples() == 0);
     auto* clean = h.state();
     NSMutableData* corrupt = [clean mutableCopy];
     static_cast<unsigned char*>([corrupt mutableBytes])[27] ^= 0x18;
@@ -572,7 +667,8 @@ void libraryTest(Host& h, NSView* canvas, NSString* out) {
     click(shelf, 560, 466);
     spin(.18);
     CHECK(!shelf.superview);
-    click(canvas, 291, 516);
+    h.json(fixture(1));
+    spin(.24);
     CHECK([h.patch()[@"name"] isEqual:@"Snap Core Bass"]);
     click(canvas, 125, 517);
     spin(.35);
@@ -590,7 +686,25 @@ void libraryTest(Host& h, NSView* canvas, NSString* out) {
     CHECK([h.patch()[@"tags"] containsObject:@"Iridescent"]);
     CHECK(![h.patch()[@"tags"] containsObject:@"Keys"]);
     CHECK([h.patch()[@"art"] length] > 100);
-    printf("Preset save, tags, search, image and reload passed\n");
+    click(canvas, 800, 30);
+    CHECK([h.patch()[@"name"] isEqual:@"Snap Core Bass"]);
+    click(canvas, 834, 30);
+    CHECK([h.patch()[@"name"] isEqual:@"Northern Glass Keys"]);
+    click(canvas, 77, 29);
+    spin(.17);
+    shot(canvas, out, @"about");
+    click(canvas, 613, 243);
+    click(canvas, 257, 519);
+    spin(.18);
+    click(canvas, 554, 389);
+    CHECK([h.patch()[@"empty"] boolValue] && rms(h.play()) == 0);
+    click(canvas, 117, 515);
+    spin(.35);
+    shelf = canvas.subviews.lastObject;
+    click(shelf, 360, 236);
+    spin(.36);
+    CHECK([h.patch()[@"name"] isEqual:@"Northern Glass Keys"]);
+    printf("Preset save, tags, search, image, undo, redo, reset and reload passed\n");
 }
 
 void drop(NSView* canvas, NSString* path) {
@@ -605,7 +719,7 @@ void drop(NSView* canvas, NSString* path) {
 }
 
 void ui(Host& h, NSString* out, bool online, bool library, NSString* reference) {
-    if (library) CHECK(h.restore(h.state()));
+    if (library) h.json(fixture(0));
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
     [NSApp finishLaunching];
@@ -644,6 +758,9 @@ void ui(Host& h, NSString* out, bool online, bool library, NSString* reference) 
     click(canvas, 240, 229);
     click(canvas, 511, 28);
     shot(canvas, out, @"instrument");
+    CHECK([h.patch()[@"empty"] boolValue]);
+    h.json(fixture(0));
+    spin(.18);
     FUnknownPtr<IParameterFinder> finder(view.get());
     CHECK(finder);
     ParamID param = 0;
@@ -677,16 +794,15 @@ void ui(Host& h, NSString* out, bool online, bool library, NSString* reference) 
     CHECK(outgoing.getEventCount() == 2 && outgoing.getEventByIndex(1)->type == Event::kNoteOffEvent);
     OK(view->onKeyDown('a', 0, 0));
     OK(view->onKeyUp('a', 0, 0));
-    click(canvas, 291, 516);
-    CHECK([h.patch()[@"name"] isEqual:@"Snap Core Bass"]);
+    click(canvas, 256, 517);
+    spin(.16);
+    shot(canvas, out, @"new");
+    click(canvas, 546, 389);
+    spin(.22);
+    CHECK([h.patch()[@"empty"] boolValue] && rms(h.play()) == 0);
     CHECK(h.monitor.restarts & kParamTitlesChanged);
-    click(canvas, 798, 29);
-    CHECK([h.patch()[@"name"] isEqual:@"Prism Keys"]);
-    click(canvas, 836, 29);
-    CHECK([h.patch()[@"name"] isEqual:@"Snap Core Bass"]);
-    click(canvas, 798, 29);
     click(canvas, 380, 28);
-    click(canvas, 330, 300);
+    click(canvas, 444, 300);
     NSTextView* text = nil;
     for (NSView* subview in canvas.subviews)
         if ([subview isKindOfClass:NSScrollView.class] && !subview.hidden)
@@ -716,10 +832,10 @@ void ui(Host& h, NSString* out, bool online, bool library, NSString* reference) 
         click(canvas, 763, 442);
         spin(2);
         shot(canvas, out, @"design");
-        for (int n = 0; n < 1250 && [h.patch()[@"name"] isEqual:@"Prism Keys"]; ++n)
+        for (int n = 0; n < 1250 && [h.patch()[@"empty"] boolValue]; ++n)
             spin(.1);
         shot(canvas, out, @"pending-cover");
-        for (int n = 0; n < 1400 && !h.patch()[@"art"] && ![h.patch()[@"name"] isEqual:@"Prism Keys"]; ++n)
+        for (int n = 0; n < 1400 && !h.patch()[@"art"] && ![h.patch()[@"empty"] boolValue]; ++n)
             spin(.1);
         spin(.4);
         shot(canvas, out, @"generated");
@@ -727,7 +843,7 @@ void ui(Host& h, NSString* out, bool online, bool library, NSString* reference) 
         CHECK(!reference || [h.patch()[@"sources"] count] > 0);
         CHECK([h.patch()[@"tags"] count] >= 2);
         CHECK([h.patch()[@"controls"] count] == 8);
-        CHECK(![h.patch()[@"name"] isEqual:@"Prism Keys"]);
+        CHECK(![h.patch()[@"empty"] boolValue]);
         CHECK([h.state() writeToFile:[out stringByAppendingPathComponent:@"generated.bin"] atomically:YES]);
         click(canvas, 382, 29);
         spin(.2);
@@ -757,6 +873,8 @@ int main(int argc, char** argv) {
             test(h);
             for (auto sr : {44100., 48000., 96000., 192000.}) {
                 Host other(argv[1], sr, kSample64);
+                CHECK(rms(other.play(55, .8f, 12000, 4, 129, 0, 1, true)) == 0);
+                other.json(fixture(0));
                 auto sound = other.play(55, .8f, 12000, 4, 129, 0, 1, true);
                 CHECK(rms(sound) > .0001);
             }
@@ -782,6 +900,7 @@ int main(int argc, char** argv) {
             int buffer = argc > 5 ? std::clamp(std::stoi(argv[5]), 16, 1024) : 64;
             benchmark(h, voices, buffer, 72000 / buffer);
         } else if (mode == "performance") {
+            h.json(fixture(0));
             for (int poly : {1, 4, 8, 16})
                 for (int buf : {32, 64, 128, 512}) {
                     auto t = std::chrono::steady_clock::now();

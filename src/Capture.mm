@@ -22,21 +22,23 @@ bool sendAll(int socket, const void* bytes, size_t size) {
     return true;
 }
 
-// Convert the captured mono stream to 24 kHz PCM16 only after stopping.
-NSData* convert(const float* data, uint32_t count, double rate) {
+// Dictation is compact PCM. Recording a reference preserves full bandwidth.
+NSData* convert(const float* data, uint32_t count, double rate, bool voice) {
+    const double target = voice ? 24000 : 48000;
     if (count < rate * .025) return nil;
     AVAudioFormat* src = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:1];
-    AVAudioFormat* dest = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatInt16
-                                                           sampleRate:24000
-                                                             channels:1
-                                                          interleaved:YES];
+    AVAudioFormat* dest =
+        [[AVAudioFormat alloc] initWithCommonFormat:(voice ? AVAudioPCMFormatInt16 : AVAudioPCMFormatFloat32)
+                                         sampleRate:target
+                                           channels:1
+                                        interleaved:YES];
     AVAudioConverter* converter = [[AVAudioConverter alloc] initFromFormat:src toFormat:dest];
     AVAudioPCMBuffer* input = [[AVAudioPCMBuffer alloc] initWithPCMFormat:src frameCapacity:count];
     input.frameLength = count;
     memcpy(input.floatChannelData[0], data, count * sizeof(float));
     AVAudioPCMBuffer* result =
         [[AVAudioPCMBuffer alloc] initWithPCMFormat:dest
-                                      frameCapacity:uint32_t(std::ceil(count * 24000 / rate)) + 512];
+                                      frameCapacity:uint32_t(std::ceil(count * target / rate)) + 512];
     __block bool given = false;
     AVAudioConverterOutputStatus status =
         [converter convertToBuffer:result
@@ -51,7 +53,8 @@ NSData* convert(const float* data, uint32_t count, double rate) {
                     return input;
                 }];
     if (!converter || status == AVAudioConverterOutputStatus_Error || !result.frameLength) return nil;
-    return [NSData dataWithBytes:result.int16ChannelData[0] length:result.frameLength * 2];
+    if (voice) return [NSData dataWithBytes:result.int16ChannelData[0] length:result.frameLength * 2];
+    return [NSData dataWithBytes:result.floatChannelData[0] length:std::min(result.frameLength, 384000u) * 4];
 }
 } // namespace
 
@@ -89,7 +92,7 @@ NSData* convert(const float* data, uint32_t count, double rate) {
         [_engine.inputNode removeTapOnBus:0];
     }
     if (save && _ready) {
-        NSData* pcm = convert(_input.data(), _frames.load(), _rate);
+        NSData* pcm = convert(_input.data(), _frames.load(), _rate, _limit > 8);
         if (pcm.length) sendAll(_fd, pcm.bytes, pcm.length);
     } else if (error)
         sendAll(_fd, error, 1);

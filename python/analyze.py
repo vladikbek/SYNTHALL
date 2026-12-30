@@ -106,7 +106,7 @@ def residual_bands(x, center, root, confidence):
     return [round(min(1.0, math.sqrt(v * 2 / 0.375) / n), 6) for v in energy]
 
 
-def analyze(encoded):
+def analyze(encoded, details=False):
     raw = base64.b64decode(encoded, validate=True)
     if not 1200 <= len(raw) <= 2 * RATE * 8:
         raise ValueError("Use an audio clip between 25 ms and 8 seconds.")
@@ -129,12 +129,15 @@ def analyze(encoded):
     peak_i = (power.index(max(power)) - active[0]) * step
     centers = [peak_i, *(int(d * len(x)) for d in (0.08, 0.22, 0.42, 0.66))]
     guesses = []
+    tracking = []
     for center in centers:
         w = x[max(0, center - 960) : center + 960]
         strength = math.sqrt(sum(v * v for v in w) / max(1, len(w)))
         if strength > 0.014:
             hz, clarity = estimate(x, center)
             guesses.append((hz, clarity, strength))
+            if details:
+                tracking.append([round(center * 1000 / RATE), round(hz, 2), round(clarity, 2)])
     if not guesses:
         guesses = [(130.813, 0.0, 0.0)]
 
@@ -200,6 +203,7 @@ def analyze(encoded):
     centroid = root * sum((i + 1) * v for i, v in enumerate(magnitude)) / max(0.001, sum(magnitude))
     levels = [round(v / max(levels), 5) for v in levels]
     return {
+        **({"pitch_track": sorted(tracking)} if details else {}),
         "residual": dust,
         "root": round(root, 4),
         "confidence": round(confidence, 3),
@@ -218,6 +222,21 @@ def summary(reference):
     # Audio travels as a separate typed attachment. Do not put binary data into text.
     fields = ("root", "confidence", "duration", "attack", "centroid", "levels")
     result = {key: reference[key] for key in fields}
+    for name in (
+        "measurements",
+        "analysis_span_seconds",
+        "key",
+        "tuning",
+        "pitched",
+        "spectral_peaks",
+        "pitch_track",
+        "features",
+        "rate",
+        "channels",
+        "frames",
+    ):
+        if name in reference:
+            result[name] = reference[name]
     if "residual" in reference:
         bands = reference["residual"]
         result.update(

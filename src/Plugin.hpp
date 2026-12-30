@@ -20,7 +20,8 @@ constexpr bool validID(ParamID id) {
     return id >= firstID && id < firstID + NumParams;
 }
 constexpr int scopeSize = 1024;
-NSArray<NSDictionary*>* bank();
+class Instrument;
+void closeInterface(Instrument*);
 
 class Instrument final : public SingleComponentEffect, public IMidiMapping, public INoteExpressionController {
     Engine engine;
@@ -36,6 +37,7 @@ class Instrument final : public SingleComponentEffect, public IMidiMapping, publ
     std::atomic<uint32_t> waveHead{};
     std::atomic<float> level{};
     std::atomic<int> active{};
+    std::atomic<uint32> latency{};
     struct Key {
         int pitch;
         float velocity;
@@ -45,6 +47,11 @@ class Instrument final : public SingleComponentEffect, public IMidiMapping, publ
     std::atomic<bool> emergency{};
     uint32_t activeSwitches{};
     bool ready = false;
+    std::atomic<double> outputRate{48000};
+    std::atomic<double> lastBpm{}, lastBeat{}, lastBar{}, cycleStart{}, cycleEnd{};
+    std::atomic<int> numerator{4}, denominator{4};
+    std::atomic<uint32_t> clockFlags{};
+    void readTransport(const ProcessContext* context) noexcept;
     void handle(const Event& e) noexcept;
     void drain(IEventList* out) noexcept;
     void titles(NSDictionary* model, const Values& v);
@@ -52,6 +59,7 @@ class Instrument final : public SingleComponentEffect, public IMidiMapping, publ
   public:
     // Temporary editor data belongs to an instance, never to the project stream.
     NSMutableDictionary* ui = nil;
+    id editorSession = nil;
     Instrument();
     static FUnknown* create(void*) { return static_cast<IComponent*>(new Instrument); }
     tresult PLUGIN_API initialize(FUnknown* host) override;
@@ -63,6 +71,7 @@ class Instrument final : public SingleComponentEffect, public IMidiMapping, publ
     tresult PLUGIN_API setActive(TBool state) override;
     tresult PLUGIN_API setProcessing(TBool state) override;
     tresult PLUGIN_API process(ProcessData& d) override;
+    uint32 PLUGIN_API getLatencySamples() override { return latency.load(); }
     uint32 PLUGIN_API getTailSamples() override;
     tresult PLUGIN_API getState(IBStream* stream) override;
     tresult PLUGIN_API setState(IBStream* stream) override;
@@ -86,6 +95,7 @@ class Instrument final : public SingleComponentEffect, public IMidiMapping, publ
 
     Values values() const noexcept;
     NSDictionary* snapshot();
+    NSDictionary* transportInfo() const;
     bool install(NSDictionary* state, bool notify);
     bool setArt(NSString* image, uint64_t expected);
     void gesture(int slot, float value);

@@ -1,6 +1,7 @@
 #include "Plugin.hpp"
 #include "ChatLook.hpp"
 #include "Library.hpp"
+#include "LibraryLook.hpp"
 #include "ModelLook.hpp"
 #include "Ideas.hpp"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -18,12 +19,26 @@ using namespace synth;
 @interface SACanvas : NSView <NSTextViewDelegate, NSDraggingDestination>
 - (instancetype)initWithInstrument:(Instrument*)instrument;
 - (void)detach;
+- (BOOL)mount:(NSView*)parent;
+- (void)resizeHost:(NSSize)size;
+- (void)unmount;
 - (void)releaseKeys;
 - (BOOL)handleKey:(unichar)key down:(BOOL)down;
 - (int)parameterAt:(NSPoint)point;
 - (BOOL)readPasteboard:(NSPasteboard*)board;
 - (void)sendRequest;
 - (void)closeOverlay;
+@end
+
+@interface SACover : NSObject
+@property (nonatomic, strong) SAJob* task;
+@property (nonatomic, strong) NSMutableDictionary* card;
+@property (nonatomic, copy) NSArray<NSString*>* tags;
+@property (nonatomic, strong) NSMutableArray<NSURL*>* files;
+@property (nonatomic, copy) NSString* image;
+@property (nonatomic) BOOL finished;
+@end
+@implementation SACover
 @end
 
 @implementation SAInput
@@ -124,7 +139,8 @@ NSScrollView* makeInput(NSRect rect, SACanvas* owner, bool code) {
 NSString* valueOr(NSString* text, NSString* fallback) {
     return text.length ? text : fallback;
 }
-constexpr int NoPanel = 0, SetupPanel = 1, CodePanel = 2, LibraryPanel = 3, ModelPanel = 4;
+constexpr int NoPanel = 0, SetupPanel = 1, CodePanel = 2, LibraryPanel = 3, ModelPanel = 4, ResetPanel = 5,
+              AboutPanel = 6;
 enum MenuItem {
     OpenAudio = 400,
     OpenPatch,
@@ -133,6 +149,7 @@ enum MenuItem {
     CaptureSound,
     Silence,
     CopyPython,
+    RetryArt,
     RecordAudio
 };
 } // namespace
@@ -146,10 +163,17 @@ enum MenuItem {
     NSTrackingArea* _tracking;
     NSDictionary *_patch, *_connection;
     NSMutableArray<NSDictionary*>*_messages, *_files, *_undo, *_redo;
-    SAJob *_job, *_check, *_art;
+    SAJob *_job, *_check;
+    SAConversation* _conversation;
+    NSMutableSet<SACover*>* _covers;
+    SACover *_draftCover, *_nowCover;
+    NSArray* _remembered;
+    NSDictionary* _before;
+    __weak NSView* _parent;
+    double _stageStart, _progress;
     SALibrary* _library;
     NSMutableArray* _cards;
-    NSMutableArray<NSURL*>*_awaitingArt, *_queue;
+    NSMutableArray<NSURL*>* _queue;
     SAMicrophone* _microphone;
     NSString *_notice, *_pending, *_sentDraft;
     BOOL _hasReference;
@@ -162,7 +186,7 @@ enum MenuItem {
     NSInteger _panel;
     BOOL _instrumentMode, _warn, _recording, _dictation, _dropping, _detached;
     double _expires, _phase, _started, _scroll, _maxScroll;
-    int _stage, _page, _hover, _drag, _root, _piano, _bankIndex;
+    int _stage, _page, _hover, _drag, _root, _piano;
     NSPoint _last;
     float _dragValue;
     uint64_t _revision;
@@ -180,14 +204,13 @@ enum MenuItem {
         self.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
         self.wantsLayer = YES;
         _cards = [NSMutableArray array];
-        _awaitingArt = [NSMutableArray array];
+        _covers = [NSMutableSet set];
         _queue = [NSMutableArray array];
         _piano = -1;
         _root = 48;
         _drag = -1;
         _phase = .25;
         _ideas = ideas::draw();
-        _bankIndex = -1;
         std::fill_n(_computer, 128, -1);
         _composer = makeInput(rect(146, 351, 622, 66), self, false);
         _text = (SAInput*)_composer.documentView;
@@ -211,6 +234,7 @@ enum MenuItem {
         _instrumentMode = same ? [ui[@"instrument"] boolValue] : _instrument->version() > 1;
         if (ui[@"root"]) _root = [ui[@"root"] intValue];
         [self refreshPatch];
+        if ([_patch[@"empty"] boolValue]) _instrumentMode = NO;
         [self syncInput];
         __weak SACanvas* weak = self;
         _timer = [NSTimer timerWithTimeInterval:1. / 30.
@@ -224,6 +248,9 @@ enum MenuItem {
                                                    name:NSWindowDidResignKeyNotification
                                                  object:nil];
         if (!_instrumentMode) [self connect:NO];
+        for (int item : {Fresh, QuickSave, More, About, Presets}) {
+            [self addToolTipRect:box(item) owner:self userData:reinterpret_cast<void*>(intptr_t(item))];
+        }
         [self setAccessibilityLabel:@"SYNTHALL instrument"];
         [self setAccessibilityRole:NSAccessibilityGroupRole];
     }
@@ -231,6 +258,21 @@ enum MenuItem {
 }
 - (BOOL)isFlipped {
     return YES;
+}
+- (NSString*)view:(NSView*)view stringForToolTip:(NSToolTipTag)tag point:(NSPoint)p userData:(void*)data {
+    if (_panel) return @"";
+    switch (reinterpret_cast<intptr_t>(data)) {
+    case Fresh:
+        return @"New sound";
+    case About:
+        return @"About SYNTHALL";
+    case Presets:
+        return @"Saved presets";
+    case QuickSave:
+        return @"Save preset";
+    default:
+        return @"Sound menu";
+    }
 }
 - (BOOL)isOpaque {
     return YES;
@@ -242,6 +284,33 @@ enum MenuItem {
     return YES;
 }
 
+// The VST host owns its native window, title, visibility and size.
+// Retain the editing session when the host temporarily removes the view.
+- (BOOL)mount:(NSView*)parent {
+    if (_parent && _parent != parent) return NO;
+    _parent = parent;
+    [parent addSubview:self];
+    [self update];
+    self.needsDisplay = YES;
+    return YES;
+}
+- (void)resizeHost:(NSSize)size {
+    [self setFrame:NSMakeRect(0, 0, size.width, size.height)];
+    self.bounds = rect(0, 0, W, H);
+    self.needsDisplay = YES;
+}
+- (void)unmount {
+    [self releaseKeys];
+    [self endGesture];
+    [_microphone cancel];
+    _microphone = nil;
+    if (_recording) {
+        _recording = NO;
+        _pending = nil;
+    }
+    [self removeFromSuperview];
+    _parent = nil;
+}
 - (void)detach {
     if (_detached) return;
     _detached = YES;
@@ -249,23 +318,14 @@ enum MenuItem {
     [_timer invalidate];
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [_job cancel];
+    [self retireConversation];
     [_check cancel];
-    [_art cancel];
     [_microphone cancel];
-    if (_instrument && _revision == _instrument->version()) {
-        NSMutableDictionary* ui = _instrument->ui;
-        ui[@"revision"] = @(_revision);
-        ui[@"chat"] = _messages;
-        ui[@"files"] = _files;
-        ui[@"undo"] = _undo;
-        ui[@"redo"] = _redo;
-        ui[@"root"] = @(_root);
-        ui[@"draft"] = valueOr(_text.string, valueOr(_sentDraft, @""));
-        ui[@"instrument"] = @(_instrumentMode);
-        ui[@"connection"] = _connection;
-        ui[@"model"] = _model;
-        ui[@"effort"] = _effort;
-    }
+    for (SACover* job in _covers)
+        [job.task cancel];
+    [_covers removeAllObjects];
+    _parent = nil;
+    [self removeFromSuperview];
     _instrument = nullptr;
     _text.delegate = nil;
     _source.delegate = nil;
@@ -289,11 +349,9 @@ enum MenuItem {
     _patch = _instrument->snapshot();
     _revision = _instrument->version();
     _page = 0;
-    _bankIndex = -1;
-    int index = 0;
-    for (NSDictionary* entry in bank()) {
-        if ([_patch[@"source"] isEqual:entry[@"source"]]) _bankIndex = index;
-        ++index;
+    if (_patch[@"rootKey"]) {
+        int key = [_patch[@"rootKey"] intValue];
+        if (key < _root || key > _root + 36) _root = std::clamp((key / 12 - 1) * 12, 0, 84);
     }
     self.needsDisplay = YES;
 }
@@ -315,6 +373,7 @@ enum MenuItem {
     if (!_instrument) return;
     if (_instrument->version() != _revision) {
         [self stopJob];
+        [self retireConversation];
         [self releaseKeys];
         [_undo removeAllObjects];
         [_redo removeAllObjects];
@@ -324,10 +383,14 @@ enum MenuItem {
         [_library removeFromSuperview];
         _library = nil;
         _panel = NoPanel;
-        _instrumentMode = YES;
+        _remembered = nil;
+        _nowCover = nil;
         [self refreshPatch];
+        _instrumentMode = ![_patch[@"empty"] boolValue];
+        if ([_patch[@"empty"] boolValue]) _instrumentMode = NO;
         [self syncInput];
     }
+    if (!self.window) return;
     double now = NSProcessInfo.processInfo.systemUptime;
     if (!_instrumentMode && !_panel && !_messages.count && !_pending &&
         (self.window.occlusionState & NSWindowOcclusionStateVisible) && !self.hiddenOrHasHiddenAncestor &&
@@ -349,21 +412,32 @@ enum MenuItem {
     }
     if (_job.stage.length && _sentDraft) {
         NSString* state = _job.stage;
-        int previous = _stage;
-        if ([state isEqual:@"listen"]) {
-            _stage = 1;
-            _pending = @"Listening to the reference";
-        } else if ([state isEqual:@"test"]) {
-            _stage = _hasReference ? 3 : -2;
-            _pending = @"Checking the sound";
-        } else if ([state isEqual:@"compare"]) {
-            _stage = 4;
-            _pending = @"Comparing the render";
-        } else {
-            _stage = _hasReference ? 2 : -1;
-            _pending = [state isEqual:@"repair"] ? @"Refining the patch" : @"Designing your instrument";
+        int rank = [state isEqual:@"listen"]    ? 1
+                   : [state isEqual:@"test"]    ? 3
+                   : [state isEqual:@"compare"] ? 4
+                                                : 2;
+        int stage = _hasReference ? rank : std::max(1, rank - 1);
+        if (stage > std::abs(_stage)) {
+            _stage = _hasReference ? stage : -stage;
+            _stageStart = now;
+            [self ease:.13];
         }
-        if (previous != _stage) [self ease:.13];
+        if ([state isEqual:@"repair"])
+            _pending = @"Refining the sound";
+        else if (rank == 4)
+            _pending = _hasReference ? @"Comparing the sound" : @"Reviewing the sound";
+        else if (rank == 3)
+            _pending = @"Checking the sound";
+        else if (rank == 1)
+            _pending = @"Listening to the reference";
+        else
+            _pending = @"Designing your instrument";
+    }
+    if (_sentDraft && _stage) {
+        double elapsed = std::max(0., now - _stageStart);
+        double speed = _stage == 1 ? .52 : std::abs(_stage) == (_hasReference ? 2 : 1) ? 12. : 3.4;
+        double target = std::abs(_stage) - 1 + .965 - .89 * std::exp(-elapsed / speed);
+        _progress = std::max(_progress, _progress + (target - _progress) * .24);
     }
     float meter = _instrument->meter();
     auto values = _instrument->values();
@@ -377,7 +451,7 @@ enum MenuItem {
             changed = true;
         }
     }
-    if (changed || _pending || _recording || meter > .0005) {
+    if (changed || _pending || _recording || _panel == AboutPanel || meter > .0005) {
         _lastValues = values;
         _lastMeter = meter;
         _lastCount = count;
@@ -419,7 +493,7 @@ enum MenuItem {
     }
     auto values = _instrument->values();
     float meter = _instrument->meter();
-    shell(_instrumentMode, _hover, _undo.count, _redo.count);
+    shell(_instrumentMode, _hover, _undo.count, _redo.count, _sentDraft != nil, _phase);
     if (_instrumentMode) {
         float wave[768];
         _instrument->scope(wave, 768);
@@ -428,12 +502,16 @@ enum MenuItem {
         if (_messages.count || _pending) {
             [_cards removeAllObjects];
             _maxScroll = chatFeed(_messages, _scroll, _files.count && !_sentDraft, _phase, [self busyLabel],
-                                  _hover, _stage, _cards);
+                                  _hover, _stage, _cards,
+                                  NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion
+                                      ? std::max(0, std::abs(_stage) - 1) + .52
+                                      : _progress);
         } else
             home(_hover, _phase, _files.count, _ideas);
         bool pendingFiles = _files.count && !_sentDraft;
         input(_hover, !_text.string.length, _job != nil, _microphone != nil,
-              self.window.firstResponder == _text, _dictation, pendingFiles, [self hasAudio]);
+              self.window.firstResponder == _text, _dictation, pendingFiles, [self hasAudio],
+              _sentDraft != nil);
         if (pendingFiles) files(_files, _hover);
         if (!_microphone) chip(_model, _effort, _hover == ModelMenu || _panel == ModelPanel);
         if (!_pending && !_check && ![_connection[@"status"] isEqual:@"connected"]) {
@@ -444,8 +522,11 @@ enum MenuItem {
     bool playing[128];
     for (int i = 0; i < 128; ++i)
         playing[i] = _keyDown[i] || _instrument->playing(i);
-    keyboard(_patch, values, _hover, _root, playing, meter, _instrument->count());
-    if (_pending && _instrumentMode) toast([self busyLabel], 446, false);
+    NSString* activity = !_pending && _nowCover && !_nowCover.finished ? @"Creating cover" : nil;
+    keyboard(_patch, values, _hover, _root, playing, meter, _instrument->count(), activity);
+    disk(box(QuickSave), white([_patch[@"empty"] boolValue] ? .25 : .76));
+    if (_panel == ResetPanel) confirmReset(_hover);
+    if (_panel == AboutPanel) aboutPanel(_hover, _phase);
     if (_dropping) rim(rect(15, 65, 890, 578), 16, accent(), 2.5);
     if (_panel == ModelPanel)
         modelPopover(_model, _effort, _connection[@"models"], _modelList, _hover, _listOffset,
@@ -455,8 +536,13 @@ enum MenuItem {
     if (_notice) toast(_notice, _panel ? 102 : 68, _warn);
 }
 
+- (void)retireConversation {
+    [_conversation invalidate];
+    _conversation = nil;
+}
 - (void)selectModel:(NSDictionary*)chosen {
     if (!chosen) return;
+    if (_model && ![_model[@"id"] isEqual:chosen[@"id"]]) [self retireConversation];
     _model = chosen;
     NSArray* levels = chosen[@"efforts"];
     if (![levels containsObject:_effort]) _effort = valueOr(chosen[@"effort"], @"medium");
@@ -477,6 +563,7 @@ enum MenuItem {
 }
 - (void)connect:(BOOL)login {
     if (_check) return;
+    if (login) [self retireConversation];
     __weak SACanvas* weak = self;
     _check = [SAJob request:@{@"task" : login ? @"login" : @"status"}
                       reply:^(NSDictionary* result) {
@@ -520,12 +607,18 @@ enum MenuItem {
     [self syncInput];
 }
 - (void)restoreDraft {
+    if (_before) {
+        [_messages setArray:_before[@"chat"]];
+        _before = nil;
+    }
     if (_sentDraft && !_text.string.length) _text.string = _sentDraft;
     _sentDraft = nil;
     _stage = 0;
 }
 - (void)stopJob {
+    if (_sentDraft) [self retireConversation];
     [self restoreDraft];
+    [self cancelDraftCover];
     [_job cancel];
     [_queue removeAllObjects];
     _job = nil;
@@ -539,105 +632,240 @@ enum MenuItem {
          label:(NSString*)status
     completion:(void (^)(SACanvas*, NSDictionary*))completion {
     if (_job || _microphone || !_instrument) return;
-    _started = NSProcessInfo.processInfo.systemUptime;
+    _stageStart = _started = NSProcessInfo.processInfo.systemUptime;
     _pending = status;
     _scroll = 0;
     __weak SACanvas* weak = self;
     uint64_t revision = _revision;
-    _job =
-        [SAJob request:request
-                 reply:^(NSDictionary* result) {
-                     SACanvas* v = weak;
-                     if (!v || v->_detached) return;
-                     v->_job = nil;
-                     v->_pending = nil;
-                     v->_stage = 0;
-                     [v ease:.16];
-                     v.needsDisplay = YES;
-                     if (revision != v->_instrument->version()) return;
-                     if (result[@"error"]) {
-                         [v restoreDraft];
-                         [v->_queue removeAllObjects];
-                         [v show:result[@"error"] error:YES];
-                         if ([result[@"status"] isEqual:@"missing"] || [result[@"status"] isEqual:@"login"]) {
-                             v->_connection = result;
-                             v->_panel = SetupPanel;
-                             [v syncInput];
-                         }
-                         return;
-                     }
-                     completion(v, result);
-                     if (!v->_job && v->_queue.count) [v nextFile];
-                 }];
+    BOOL chat = [request[@"keepAlive"] boolValue];
+    if (chat && !_conversation) _conversation = [SAConversation new];
+    _job = [SAJob
+             request:request
+        conversation:chat ? _conversation : nil
+               reply:^(NSDictionary* result) {
+                   SACanvas* v = weak;
+                   if (!v || v->_detached) return;
+                   v->_job = nil;
+                   v->_pending = nil;
+                   v->_stage = 0;
+                   [v ease:.16];
+                   v.needsDisplay = YES;
+                   if (revision != v->_instrument->version()) return;
+                   for (NSString* mid in result[@"receipts"])
+                       [v received:mid];
+                   if (result[@"error"]) {
+                       if (chat) [v retireConversation];
+                       [v cancelDraftCover];
+                       [v restoreDraft];
+                       [v->_queue removeAllObjects];
+                       [v show:result[@"error"] error:YES];
+                       if ([result[@"status"] isEqual:@"missing"] || [result[@"status"] isEqual:@"login"]) {
+                           v->_connection = result;
+                           v->_panel = SetupPanel;
+                           [v syncInput];
+                       }
+                       return;
+                   }
+                   completion(v, result);
+                   if (!v->_job && v->_queue.count) [v nextFile];
+               }];
     self.needsDisplay = YES;
 }
 
 - (void)message:(NSString*)text user:(BOOL)user {
     if (!text.length) return;
     [_messages addObject:[@{@"role" : user ? @"user" : @"assistant", @"text" : text} mutableCopy]];
-    if (_messages.count > 60) [_messages removeObjectAtIndex:0];
+    // Retain the words for a cold restart, but not an unlimited number
+    // of large preset snapshots and source images. Undo owns its copies.
+    if (_messages.count > 60) {
+        NSUInteger i = _messages.count - 61;
+        NSDictionary* item = _messages[i];
+        if (item[@"patch"] || item[@"attachments"]) {
+            NSMutableDictionary* words = item.mutableCopy;
+            [words removeObjectsForKeys:@[ @"patch", @"attachments" ]];
+            _messages[i] = words;
+        }
+    }
     _scroll = 0;
     self.needsDisplay = YES;
 }
 
+// One immutable history entry per completed user action. Message metadata
+// may still receive cover artwork. Audio never becomes part of a chat log
+// on disk, and undo does not reload or rerun the model.
+- (NSDictionary*)checkpoint {
+    NSMutableDictionary* entry = [@{
+        @"patch" : _instrument->snapshot(),
+        @"chat" : _messages.copy,
+        @"root" : @(_root),
+        @"scroll" : @(_scroll),
+        @"page" : @(_page)
+    } mutableCopy];
+    if (_remembered) entry[@"originals"] = _remembered;
+    if (_nowCover) entry[@"cover"] = _nowCover;
+    return entry.copy;
+}
+- (void)remember:(NSDictionary*)entry {
+    if (!entry) return;
+    [_undo addObject:entry];
+    if (_undo.count > 18) [_undo removeObjectAtIndex:0];
+    [_redo removeAllObjects];
+}
 - (BOOL)loadPatch:(NSDictionary*)patch storeUndo:(BOOL)store {
     if (!_instrument || !patch) return NO;
     [self releaseKeys];
-    NSDictionary* previous = _instrument->snapshot();
+    NSDictionary* previous = store ? (_before ? _before : [self checkpoint]) : nil;
     if (!_instrument->install(patch, true)) {
+        [self retireConversation];
         [self show:@"That patch is incompatible. Your current sound is unchanged." error:YES];
         return NO;
     }
-    [_art cancel];
-    _art = nil;
-    [_awaitingArt removeAllObjects];
+    if (!_sentDraft) [self retireConversation];
+    _nowCover = nil;
     if (store) {
-        [_undo addObject:previous];
-        if (_undo.count > 18) [_undo removeObjectAtIndex:0];
-        [_redo removeAllObjects];
+        [self remember:previous];
+        _before = nil;
     }
     [self refreshPatch];
-    _instrumentMode = YES;
+    _instrumentMode = ![_patch[@"empty"] boolValue];
     _panel = NoPanel;
     [self syncInput];
     [self.window makeFirstResponder:self];
     return YES;
 }
-- (void)requestArt:(NSMutableDictionary*)card {
-    if (!_instrument || _art || !_patch[@"tags"]) return;
-    if (_patch[@"art"]) return;
-    uint64_t version = _revision;
-    __weak SACanvas* weak = self;
-    _art = [SAJob request:@{@"task" : @"cover", @"tags" : _patch[@"tags"]}
-                    reply:^(NSDictionary* result) {
-                        SACanvas* v = weak;
-                        if (!v || v->_detached) return;
-                        v->_art = nil;
-                        if (version != v->_instrument->version()) return;
-                        if (![result[@"art"] length]) {
-                            [v show:@"Artwork is unavailable. The sound is ready." error:NO];
-                            return;
-                        }
-                        if (v->_instrument->setArt(result[@"art"], version)) {
-                            [v ease:.2];
-                            v->_patch = v->_instrument->snapshot();
-                            if (card) card[@"patch"] = v->_patch;
-                            for (NSURL* url in v->_awaitingArt) {
-                                [SALibrary addArt:result[@"art"] toFile:url matching:v->_patch[@"source"]];
-                            }
-                            [v->_awaitingArt removeAllObjects];
-                            v.needsDisplay = YES;
-                        }
-                    }];
+- (void)applyCover:(SACover*)job {
+    if (!_instrument || !job.card || !job.finished) return;
+    if (!job.image.length) {
+        if (_nowCover == job) [self show:@"Cover unavailable. Retry in the sound menu." error:NO];
+        return;
+    }
+    NSMutableDictionary* patch = [job.card[@"patch"] mutableCopy];
+    if (!patch) return;
+    patch[@"art"] = job.image;
+    job.card[@"patch"] = patch.copy;
+    if (_nowCover == job && _instrument->setArt(job.image, _revision)) {
+        _patch = _instrument->snapshot();
+        job.card[@"patch"] = _patch;
+    }
+    for (NSURL* url in job.files)
+        [SALibrary addArt:job.image toFile:url matching:patch[@"source"]];
+    [job.files removeAllObjects];
+    for (NSMutableArray* stack in @[ _undo, _redo ])
+        for (NSUInteger i = 0; i < stack.count; ++i) {
+            NSDictionary* item = stack[i][@"patch"];
+            if (!item[@"art"] && [item[@"name"] isEqual:patch[@"name"]] &&
+                [item[@"source"] isEqual:patch[@"source"]] && [item[@"sources"] isEqual:patch[@"sources"]]) {
+                NSMutableDictionary* updated = item.mutableCopy;
+                updated[@"art"] = job.image;
+                NSMutableDictionary* entry = [stack[i] mutableCopy];
+                entry[@"patch"] = updated.copy;
+                stack[i] = entry.copy;
+            }
+        }
+    [self ease:.18];
+    self.needsDisplay = YES;
 }
+- (SACover*)startCover:(NSArray*)tags {
+    if (!tags.count || !_instrument) return nil;
+    SACover* job = [SACover new];
+    job.files = [NSMutableArray array];
+    job.tags = tags;
+    [_covers addObject:job];
+    __weak SACanvas* weak = self;
+    __weak SACover* ticket = job;
+    job.task = [SAJob request:@{@"task" : @"cover", @"tags" : tags}
+                        reply:^(NSDictionary* result) {
+                            SACanvas* v = weak;
+                            SACover* cover = ticket;
+                            if (!v || v->_detached || !cover) return;
+                            cover.finished = YES;
+                            cover.image = result[@"art"];
+                            cover.task = nil;
+                            [v applyCover:cover];
+                            [v->_covers removeObject:cover];
+                        }];
+    return job;
+}
+- (void)cancelDraftCover {
+    [_draftCover.task cancel];
+    if (_draftCover) [_covers removeObject:_draftCover];
+    _draftCover = nil;
+}
+- (void)requestArt:(NSMutableDictionary*)card {
+    if (!_instrument || _patch[@"art"] || ![_patch[@"tags"] count]) {
+        [self cancelDraftCover];
+        return;
+    }
+    if (_draftCover &&
+        ![[_draftCover.tags.firstObject lowercaseString] isEqual:[_patch[@"tags"][0] lowercaseString]])
+        [self cancelDraftCover];
+    _nowCover = _draftCover ? _draftCover : [self startCover:_patch[@"tags"]];
+    _draftCover = nil;
+    _nowCover.card = card ? card : [@{@"patch" : _patch} mutableCopy];
+    [self applyCover:_nowCover];
+}
+- (void)clearSound {
+    [self stopJob];
+    [self retireConversation];
+    [self releaseKeys];
+    [self endGesture];
+    _instrument->panic();
+    for (SACover* job in _covers)
+        [job.task cancel];
+    [_covers removeAllObjects];
+    _nowCover = _draftCover = nil;
+    _remembered = nil;
+    [_queue removeAllObjects];
+    [_messages removeAllObjects];
+    [_cards removeAllObjects];
+    [_files removeAllObjects];
+    [_undo removeAllObjects];
+    [_redo removeAllObjects];
+    [_instrument->ui removeAllObjects];
+    _text.string = @"";
+    _source.string = @"";
+    [_text.undoManager removeAllActionsWithTarget:_text];
+    _stage = 0;
+    _scroll = _maxScroll = 0;
+    _ideas = ideas::draw();
+    _instrument->install(emptyState(), true);
+    [self refreshPatch];
+    _instrumentMode = NO;
+    _panel = NoPanel;
+    _root = 48;
+    [self syncInput];
+    [self.window makeFirstResponder:_text];
+}
+- (void)received:(NSString*)identifier {
+    if (!identifier.length) return;
+    for (NSMutableDictionary* message in _messages)
+        if ([message[@"id"] isEqual:identifier]) {
+            message[@"received"] = @YES;
+            self.needsDisplay = YES;
+            return;
+        }
+}
+
 - (void)stepHistory:(BOOL)forward {
     NSMutableArray* from = forward ? _redo : _undo;
     NSMutableArray* to = forward ? _undo : _redo;
     if (!from.count || _job || _microphone) return;
-    auto* previous = _instrument->snapshot();
-    if ([self loadPatch:from.lastObject storeUndo:NO]) {
-        [to addObject:previous];
+    NSDictionary* current = [self checkpoint];
+    NSDictionary* entry = from.lastObject;
+    BOOL instrument = _instrumentMode;
+    if ([self loadPatch:entry[@"patch"] storeUndo:NO]) {
+        [to addObject:current];
         [from removeLastObject];
+        [_messages setArray:entry[@"chat"]];
+        [_cards removeAllObjects];
+        _root = [entry[@"root"] intValue];
+        _page = [entry[@"page"] intValue];
+        _scroll = [entry[@"scroll"] doubleValue];
+        _remembered = entry[@"originals"];
+        _nowCover = entry[@"cover"];
+        _instrumentMode = instrument && ![_patch[@"empty"] boolValue];
+        [self syncInput];
+        [self ease:.15];
     }
 }
 - (void)sendRequest {
@@ -646,16 +874,29 @@ enum MenuItem {
         [_microphone finish];
         return;
     }
-    if (_job) {
-        [self stopJob];
-        [self show:@"Stopped. Your sound is unchanged." error:NO];
-        return;
-    }
     if (_panel) return;
     NSString* prompt =
         [_text.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (prompt.length > 4000) {
         [self show:@"Keep your request under 4,000 characters." error:YES];
+        return;
+    }
+    if (_job) {
+        if (!_sentDraft) {
+            [self stopJob];
+            return;
+        }
+        if (!prompt.length) {
+            [self.window makeFirstResponder:_text];
+            return;
+        }
+        NSString* mid = NSUUID.UUID.UUIDString;
+        if (![_job steer:prompt identifier:mid]) return;
+        _text.string = @"";
+        [self message:prompt user:YES];
+        ((NSMutableDictionary*)_messages.lastObject)[@"id"] = mid;
+        [self.window makeFirstResponder:_text];
+        [self ease:.11];
         return;
     }
     if (!prompt.length && !_files.count) {
@@ -673,7 +914,12 @@ enum MenuItem {
         return;
     }
     NSMutableDictionary* request = [@{@"task" : @"design", @"current" : _instrument->snapshot()} mutableCopy];
-    request[@"fresh"] = @(!_messages.count && _bankIndex >= 0);
+    request[@"stream"] = @YES;
+    request[@"keepAlive"] = @YES;
+    request[@"clientId"] = NSUUID.UUID.UUIDString;
+    request[@"transport"] = _instrument->transportInfo();
+    request[@"fresh"] = @([_patch[@"empty"] boolValue]);
+    if (_remembered.count && ![self hasAudio]) request[@"remembered"] = _remembered;
     if (_model) {
         if ([self hasAudio] && ![_model[@"modalities"] containsObject:@"audio"]) {
             [self show:@"Choose a model with audio input to use this reference." error:YES];
@@ -685,10 +931,8 @@ enum MenuItem {
         request[@"effort"] = _effort;
     }
     if (_messages.count) {
-        NSRange range = NSMakeRange(_messages.count - std::min<NSUInteger>(_messages.count, 6),
-                                    std::min<NSUInteger>(_messages.count, 6));
         NSMutableArray* history = [NSMutableArray array];
-        for (NSDictionary* m in [_messages subarrayWithRange:range])
+        for (NSDictionary* m in _messages)
             [history addObject:@{@"role" : m[@"role"], @"text" : m[@"text"]}];
         request[@"history"] = history;
     }
@@ -714,12 +958,16 @@ enum MenuItem {
                 @"duration" : f[@"reference"][@"duration"]
             }];
     }
+    _before = [self checkpoint];
     _sentDraft = _text.string;
     _text.string = @"";
-    _hasReference = references.count > 0;
+    _hasReference = references.count > 0 || _remembered.count > 0 || [_patch[@"sources"] count] > 0;
+    _progress = 0;
     _stage = _hasReference ? 1 : -1;
     [self ease:.17];
     [self message:prompt user:YES];
+    ((NSMutableDictionary*)_messages.lastObject)[@"id"] = request[@"clientId"];
+    NSUInteger initialIndex = _messages.count - 1;
     if (attachments.count) {
         NSMutableDictionary* message = (NSMutableDictionary*)_messages.lastObject;
         message[@"attachments"] = attachments.copy;
@@ -728,25 +976,86 @@ enum MenuItem {
     [self job:request
              label:references.count ? @"Designing and comparing audio" : @"Designing your instrument"
         completion:^(SACanvas* v, NSDictionary* result) {
-            if (result[@"patch"] && ![v loadPatch:result[@"patch"] storeUndo:YES]) {
+            NSMutableDictionary* proposed = [result[@"patch"] mutableCopy];
+            if (proposed) {
+                // A player's gestures during design are newer than the snapshot
+                // the designer heard. Keep them on the same automation slots.
+                NSDictionary* live = v->_instrument->snapshot();
+                NSDictionary* before = request[@"current"];
+                for (NSString* name in @[ @"master", @"expression", @"dry" ])
+                    if (live[name]) proposed[name] = live[name];
+                if ([result[@"intent"] isEqual:@"edit"]) {
+                    NSMutableArray* params = [proposed[@"values"] mutableCopy];
+                    NSArray* origins = result[@"slotOrigins"];
+                    for (NSUInteger i = 0; i < params.count && i < origins.count; ++i) {
+                        NSInteger from = [origins[i] integerValue];
+                        if (from < 0 || NSUInteger(from) >= [live[@"values"] count] ||
+                            NSUInteger(from) >= [before[@"values"] count])
+                            continue;
+                        bool sameType = [live[@"controls"][from][@"kind"] isEqual:@"switch"] ==
+                                        [proposed[@"controls"][i][@"kind"] isEqual:@"switch"];
+                        if (sameType && ![live[@"values"][from] isEqual:before[@"values"][from]])
+                            params[i] = live[@"values"][from];
+                    }
+                    proposed[@"values"] = params;
+                    // Undoing the edit must keep gestures made during generation.
+                    if (v->_before) {
+                        NSMutableDictionary* original = v->_before.mutableCopy;
+                        original[@"patch"] = live;
+                        v->_before = original.copy;
+                    }
+                }
+            }
+            if (proposed && ![v loadPatch:proposed storeUndo:YES]) {
                 [v restoreDraft];
                 return;
             }
+            if (!result[@"patch"]) {
+                [v remember:v->_before];
+                v->_before = nil;
+            }
+            if (references.count)
+                v->_remembered = references.copy;
+            else if ([result[@"intent"] isEqual:@"design"] && [result[@"referenceUse"] isEqual:@"none"])
+                v->_remembered = nil;
             v->_sentDraft = nil;
             [v->_files removeAllObjects];
+            // A steer may race the worker's final response. Re-submit just
+            // the unacknowledged text as a continuation, never the original.
+            NSMutableArray* late = [NSMutableArray array];
+            for (NSInteger i = NSInteger(v->_messages.count) - 1; i > NSInteger(initialIndex); --i) {
+                NSDictionary* m = v->_messages[i];
+                if (m[@"id"] && ![m[@"received"] boolValue]) {
+                    [late insertObject:m[@"text"] atIndex:0];
+                    [v->_messages removeObjectAtIndex:i];
+                }
+            }
             [v message:valueOr(result[@"reply"], @"Your instrument is ready.") user:NO];
             if (result[@"patch"]) {
                 NSMutableDictionary* card = (NSMutableDictionary*)v->_messages.lastObject;
                 card[@"patch"] = v->_patch;
                 [v requestArt:card];
             }
-            if ([result[@"review"] isEqual:@"skipped"])
-                [v show:@"Sound ready. The second listening pass was unavailable." error:NO];
-            if (!result[@"patch"]) {
+            if (!result[@"patch"] || late.count) {
+                [v cancelDraftCover];
                 v->_instrumentMode = NO;
                 [v syncInput];
             }
+            if (late.count) {
+                NSString* draft = v->_text.string;
+                v->_text.string = [late componentsJoinedByString:@"\n"];
+                [v sendRequest];
+                if (!v->_text.string.length) v->_text.string = draft;
+            }
         }];
+    __weak SACanvas* weak = self;
+    __weak SAJob* current = _job;
+    _job.event = ^(NSDictionary* evt) {
+        SACanvas* v = weak;
+        if (!v || v->_detached || !current || v->_job != current) return;
+        if ([evt[@"type"] isEqual:@"received"]) [v received:evt[@"id"]];
+        if ([evt[@"type"] isEqual:@"art"] && !v->_draftCover) v->_draftCover = [v startCover:evt[@"tags"]];
+    };
 }
 - (void)resynthesize {
     for (NSDictionary* f in _files)
@@ -762,6 +1071,7 @@ enum MenuItem {
                         [v message:result[@"reply"] user:NO];
                         NSMutableDictionary* card = (NSMutableDictionary*)v->_messages.lastObject;
                         card[@"patch"] = v->_patch;
+                        v->_remembered = @[ f[@"reference"] ];
                         [v->_files removeObject:f];
                     }
                 }];
@@ -778,19 +1088,24 @@ enum MenuItem {
 }
 - (void)applyPython {
     if (_job) return;
+    auto snapshot = _instrument->snapshot();
     [self job:@{
         @"task" : @"compile",
         @"name" : _patch[@"name"],
         @"about" : _patch[@"about"],
         @"sources" : _patch[@"sources"],
         @"tags" : _patch[@"tags"],
+        @"previous" : @{@"controls" : snapshot[@"controls"], @"values" : snapshot[@"values"]},
         @"source" : _source.string
     }
              label:@"Checking Python"
         completion:^(SACanvas* v, NSDictionary* result) {
             NSMutableDictionary* patch = [result[@"patch"] mutableCopy];
-            patch[@"master"] = @(v->_instrument->values()[Master]);
+            NSDictionary* live = v->_instrument->snapshot();
+            for (NSString* name in @[ @"master", @"expression", @"dry" ])
+                if (live[name]) patch[name] = live[name];
             if (v->_patch[@"art"]) patch[@"art"] = v->_patch[@"art"];
+            if (v->_patch[@"trim"]) patch[@"trim"] = v->_patch[@"trim"];
             [v loadPatch:patch storeUndo:YES];
         }];
 }
@@ -800,7 +1115,7 @@ enum MenuItem {
         return;
     }
     if (media[@"patch"]) {
-        [self loadPatch:media[@"patch"] storeUndo:YES];
+        if ([self loadPatch:media[@"patch"] storeUndo:YES]) _remembered = nil;
         return;
     }
     _instrumentMode = NO;
@@ -812,12 +1127,14 @@ enum MenuItem {
         }
         [_files addObject:@{@"image" : media[@"image"], @"label" : name}];
         [self.window makeFirstResponder:_text];
-    } else if (media[@"pcm"]) {
+    } else if (media[@"pcm"] || media[@"full"]) {
         if (_files.count >= 4) {
             [self show:@"Use up to four attachments at once." error:YES];
             return;
         }
-        [self job:@{@"task" : @"analyze", @"pcm" : media[@"pcm"]}
+        NSMutableDictionary* analyze = media.mutableCopy;
+        analyze[@"task"] = @"analyze";
+        [self job:analyze
                  label:@"Measuring the sound"
             completion:^(SACanvas* v, NSDictionary* result) {
                 NSString* label =
@@ -955,9 +1272,13 @@ enum MenuItem {
 
 - (void)openShelf:(BOOL)save {
     if (_job || _microphone || _library) return;
+    if (save && [_patch[@"empty"] boolValue]) {
+        [self show:@"Create a sound before saving." error:NO];
+        return;
+    }
     _panel = LibraryPanel;
     [self syncInput];
-    _library = [[SALibrary alloc] initWithPatch:_instrument->snapshot() factory:bank() save:save];
+    _library = [[SALibrary alloc] initWithPatch:_instrument->snapshot() save:save];
     __weak SACanvas* weak = self;
     _library.closePanel = ^{
         [weak closeOverlay];
@@ -974,8 +1295,8 @@ enum MenuItem {
     _library.didSave = ^(NSString* name, NSURL* url) {
         SACanvas* v = weak;
         if (!v || v->_detached) return;
-        if (v->_art)
-            [v->_awaitingArt addObject:url];
+        if (v->_nowCover && !v->_nowCover.finished)
+            [v->_nowCover.files addObject:url];
         else if (v->_patch[@"art"])
             [SALibrary addArt:v->_patch[@"art"] toFile:url matching:v->_patch[@"source"]];
         [v closeOverlay];
@@ -1039,6 +1360,9 @@ enum MenuItem {
     case CaptureSound:
         [self captureSound];
         break;
+    case RetryArt:
+        [self requestArt:nil];
+        break;
     case CopyPython:
         [self copy:_patch[@"source"]];
         break;
@@ -1061,6 +1385,8 @@ enum MenuItem {
         item.tag = tag;
         item.target = self;
         item.enabled = (!_job && !_microphone) || tag == SavePatch || tag == CopyPython || tag == Silence;
+        if ([_patch[@"empty"] boolValue] && (tag == SavePatch || tag == CaptureSound || tag == CopyPython))
+            item.enabled = NO;
     };
     if (action == Add) {
         add(@"Add audio or image...", OpenAudio);
@@ -1076,6 +1402,8 @@ enum MenuItem {
             add(@"Resample current sound", CaptureSound);
             add(@"Edit Python...", EditPython);
             add(@"Copy Python", CopyPython);
+            if (![_patch[@"empty"] boolValue] && !_patch[@"art"] && (!_nowCover || _nowCover.finished))
+                add(@"Create cover", RetryArt);
             [menu addItem:NSMenuItem.separatorItem];
             add(@"All notes off", Silence);
         }
@@ -1096,8 +1424,8 @@ enum MenuItem {
             [self selectModel:choice];
         return;
     }
-    if (action >= 200 && action < 200 + int(_messages.count)) {
-        NSDictionary* past = _messages[action - 200][@"patch"];
+    if (action >= FirstCard && action < FirstCard + int(_messages.count)) {
+        NSDictionary* past = _messages[action - FirstCard][@"patch"];
         if (past && !_job && !_microphone) {
             if ([past[@"source"] isEqual:_patch[@"source"]] && [past[@"name"] isEqual:_patch[@"name"]]) {
                 _instrumentMode = YES;
@@ -1113,6 +1441,42 @@ enum MenuItem {
         return;
     }
     switch (action) {
+    case Fresh:
+        if (_messages.count || _files.count || _text.string.length || _job || _microphone ||
+            ![_patch[@"empty"] boolValue]) {
+            _panel = ResetPanel;
+            [self syncInput];
+        } else
+            [self clearSound];
+        break;
+    case About:
+        _panel = AboutPanel;
+        [self syncInput];
+        break;
+    case OpenRepo:
+        [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/vladikbek/SYNTHALL"]];
+        break;
+    case DismissAbout:
+        [self closeOverlay];
+        break;
+    case ConfirmFresh:
+        [self clearSound];
+        break;
+    case Keep:
+        [self closeOverlay];
+        break;
+    case QuickSave:
+        [self openShelf:YES];
+        break;
+    case StopDesign:
+        [self stopJob];
+        [self show:@"Stopped. Your sound is unchanged." error:NO];
+        break;
+    case StartDesign:
+        _instrumentMode = NO;
+        [self syncInput];
+        [self.window makeFirstResponder:_text];
+        break;
     case ModelMenu:
         if (_panel == ModelPanel) {
             [self closeOverlay];
@@ -1205,15 +1569,6 @@ enum MenuItem {
     case Redo:
         [self stepHistory:action == Redo];
         break;
-    case Previous:
-    case Next: {
-        if (_job || _microphone) break;
-        int size = int(bank().count);
-        int next = (_bankIndex + size + (action == Previous ? -1 : 1)) % size;
-        if (_bankIndex == -1 && action == Previous) next = size - 1;
-        [self loadPatch:bank()[next] storeUndo:YES];
-        break;
-    }
     case PageDown:
     case PageUp:
         _page =
@@ -1241,6 +1596,16 @@ enum MenuItem {
     return -1;
 }
 - (int)actionAt:(NSPoint)p {
+    if (_panel == AboutPanel) {
+        if (NSPointInRect(p, box(OpenRepo))) return OpenRepo;
+        if (NSPointInRect(p, box(DismissAbout)) || !NSPointInRect(p, rect(282, 214, 356, 226)))
+            return DismissAbout;
+        return None;
+    }
+    if (_panel == ResetPanel) {
+        if (NSPointInRect(p, box(ConfirmFresh))) return ConfirmFresh;
+        return NSPointInRect(p, box(Keep)) || !NSPointInRect(p, rect(261, 228, 398, 210)) ? Keep : None;
+    }
     if (_panel == ModelPanel) {
         if (_modelList) {
             int count = int([_connection[@"models"] count]);
@@ -1265,14 +1630,19 @@ enum MenuItem {
     }
     int parameter = [self parameterAt:p];
     if (parameter >= 0) return FirstParameter + parameter;
-    for (int i :
-         {Chat, InstrumentTab, Undo, Redo, Setup, Presets, Previous, Next, More, Lower, Raise, Keyboard})
+    for (int i : {Chat, InstrumentTab, Fresh, About, Undo, Redo, Setup, Presets, QuickSave, More, Lower,
+                  Raise, Keyboard})
         if (NSPointInRect(p, box(i))) return i;
     if (_instrumentMode) {
+        if ([_patch[@"empty"] boolValue] && NSPointInRect(p, box(StartDesign))) return StartDesign;
         if ([_patch[@"controls"] count] > 8)
             for (int i : {PageDown, PageUp})
                 if (NSPointInRect(p, box(i))) return i;
     } else {
+        if (_sentDraft) {
+            if (NSPointInRect(p, box(StopDesign))) return StopDesign;
+            if (NSPointInRect(p, box(Add))) return None;
+        }
         for (int i : {Add, Dictate, Send})
             if (NSPointInRect(p, box(i))) return i;
         if (_microphone && NSPointInRect(p, box(Record))) return Record;
@@ -1282,7 +1652,7 @@ enum MenuItem {
                 if (NSPointInRect(p, suggestionBox(_ideas, i))) return Prompt1 + i;
         if (!_pending && _messages.count)
             for (NSDictionary* hit in _cards)
-                if (NSPointInRect(p, [hit[@"frame"] rectValue])) return 200 + [hit[@"index"] intValue];
+                if (NSPointInRect(p, [hit[@"frame"] rectValue])) return FirstCard + [hit[@"index"] intValue];
         if (!_pending && !_check && ![_connection[@"status"] isEqual:@"connected"] &&
             NSPointInRect(p, rect(618, 70, 272, 29)))
             return Setup;
@@ -1343,7 +1713,9 @@ enum MenuItem {
 }
 - (void)keyDown:(NSEvent*)event {
     if (event.keyCode == 53) {
-        if (_pending)
+        if (_panel == ResetPanel || _panel == AboutPanel)
+            [self closeOverlay];
+        else if (_pending)
             [self stopJob];
         else
             [self closeOverlay];
@@ -1502,6 +1874,11 @@ enum MenuItem {
 @end
 
 namespace synth {
+void closeInterface(Instrument* instrument) {
+    SACanvas* canvas = instrument->editorSession;
+    [canvas detach];
+    instrument->editorSession = nil;
+}
 class View final : public EditorView, public IParameterFinder {
     SACanvas* canvas = nil;
     Instrument* owner;
@@ -1520,20 +1897,21 @@ class View final : public EditorView, public IParameterFinder {
     tresult PLUGIN_API attached(void* parent, FIDString type) override {
         if (canvas || !parent || isPlatformTypeSupported(type) != kResultTrue) return kResultFalse;
         NSView* view = (__bridge NSView*)parent;
-        canvas = [[SACanvas alloc] initWithInstrument:owner];
-        [view addSubview:canvas];
+        if (!owner->editorSession) owner->editorSession = [[SACanvas alloc] initWithInstrument:owner];
+        canvas = owner->editorSession;
+        if (![canvas mount:view]) {
+            canvas = nil;
+            return kResultFalse;
+        }
         fit();
         return EditorView::attached(parent, type);
     }
     void fit() {
         scale = rect.getWidth() / W;
-        [canvas setFrame:NSMakeRect(0, 0, rect.getWidth(), rect.getHeight())];
-        [canvas setBounds:NSMakeRect(0, 0, W, H)];
-        canvas.needsDisplay = YES;
+        [canvas resizeHost:NSMakeSize(rect.getWidth(), rect.getHeight())];
     }
     tresult PLUGIN_API removed() override {
-        [canvas detach];
-        [canvas removeFromSuperview];
+        [canvas unmount];
         canvas = nil;
         return EditorView::removed();
     }

@@ -10,8 +10,10 @@ py="$deps/Python-3.14.11"
 mkdir -p "$out"/{MacOS,Resources,Helpers}
 cp resources/Info.plist "$out"
 cp resources/Onest.ttf resources/Onest-LICENSE.txt "$out/Resources"
-mkdir -p "$out/Resources/Bank"
-cp resources/Bank/*.jpg "$out/Resources/Bank/"
+# Older build trees may contain bundled thumbnails from 1.0.
+if [[ -d "$out/Resources/Bank" ]]; then
+  mv "$out/Resources/Bank" "$(mktemp -d "$build/legacy.XXXXXX")/Bank"
+fi
 cp "$build/SYNTHALL" "$out/MacOS/SYNTHALL"
 cp "$build/synthall-worker" "$out/Helpers/"
 capture="$out/Helpers/SYNTHALL Capture.app"
@@ -28,7 +30,7 @@ cp "$sdk/LICENSE.txt" "$out/Resources/VST3-LICENSE.txt"
 printf 'BNDLVst3' > "$out/PkgInfo"
 codesign --force --sign - --identifier audio.synthall.worker "$out/Helpers/synthall-worker"
 codesign --force --sign - "$plugin"
-"$build/bin/Release/moduleinfotool" -create -version 1.0.0 -path "$plugin" -output "$out/Resources/moduleinfo.json"
+"$build/bin/Release/moduleinfotool" -create -version 1.1.0 -path "$plugin" -output "$out/Resources/moduleinfo.json"
 codesign --force --sign - "$plugin"
 codesign --verify --deep --strict "$plugin"
 "$build/bin/Release/moduleinfotool" -validate -path "$plugin"
