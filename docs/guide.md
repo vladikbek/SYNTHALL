@@ -1,0 +1,73 @@
+# Play, design and share
+
+## Play immediately
+
+Load SYNTHALL on a MIDI instrument track. The initial patch is Prism Keys. Play a controller, click the keys at the bottom or use the computer keyboard when the plug-in has focus. A, W, S, E and D start at C, C sharp, D, D sharp and E. The two arrows on the left move the keyboard by octaves.
+
+Arm the MIDI track in your DAW to record a hardware keyboard. The on-screen and computer keys audition the instrument and send note events on an optional VST3 output. Recording those events depends on the host's plug-in MIDI routing. Use the DAW's own computer MIDI keyboard when the host does not expose that output.
+
+## Make a sound
+
+![Chat on first open](media/chat.jpg)
+
+Each instance has one conversation. The three suggestions come from a local library of word pairs. Clicking one fills the input. Edit it before sending.
+
+- Type any description and press Return. Shift + Return inserts a line break.
+- Drag audio or images onto the window, paste them, or choose **+** to browse. The composer accepts four attachments in total.
+- For a quick match, send a single audio file with an empty prompt. Add text to change the result. A clean isolated note gives the clearest pitch and envelope measurements.
+- For a loop, describe which timbre to focus on. The designer can build a new instrument inspired by the sound.
+- Use **+ > Record a sound** to capture an audio reference. The microphone beside Send is for dictation. Stop it, check the transcript and send it with the attachments.
+- **+ > Resample current sound** captures a three-second C note from the actual engine. Use it as a layer in another design.
+- For an offline sketch, attach audio and choose **+ > Make an instant patch offline**. This builds an instrument from the first audio attachment with a local spectral model. No request goes to ChatGPT.
+
+The decoder takes the first eight seconds of audio and produces 24 kHz mono PCM for analysis. The microphone tool can record up to eight seconds of sound or sixty seconds of dictation. If access is denied, check **System Settings > Privacy & Security > Microphone** for SYNTHALL Capture.
+
+## Choose a model
+
+![Reasoning slider in the composer](media/model.jpg)
+
+Select the model label beside the microphone. Drag the slider to choose a reasoning level. Click the model name to see alternatives. Audio and image icons show what the CLI reports for each model. Higher effort can take longer. Dictation uses a compatible audio model separately.
+
+The current instrument remains playable while the next one is being built. The stop button cancels work. For an audio reference the designer can compare a rendered note against the input before accepting a revision. If a comparison fails, a working first version can still be used.
+
+![A completed request with a playable patch card](media/answer.jpg)
+
+Select a card to open that version. Use the header arrows to move back or forward through patch changes. A new project instance starts its own conversation. Reopening the editor on the same loaded instance keeps recent messages. Reopening a DAW project restores sound and code, without the chat transcript.
+
+## Shape and automate
+
+A new design defaults to eight controls including Release. Ask for more controls to add pages, up to 32. Each slot keeps its VST parameter ID. The title begins with its slot number. Refinements retain matching names when possible. A new instrument can assign a different meaning to the same slot. Audition old automation after replacing a patch.
+
+| Gesture | Result |
+| --- | --- |
+| Drag up or right | Raise a knob |
+| Shift + drag | Make a fine adjustment |
+| Double-click or Option + click | Restore the patch default |
+| Drag PB and release | Bend pitch, then return to center |
+| Drag MW | Change the mod wheel |
+| Dry | Bypass the effect chain and use the optional clean voice tap |
+| Output | Set the master level |
+
+Dry keeps the original voice when the patch has no separate clean tap. Embedded voice processing can be part of the instrument itself.
+
+For Live, show the plug-in's parameter panel, enter Configure when needed and move the control in SYNTHALL. Choose that parameter in the automation lane. See [Configure Mode](https://www.ableton.com/en/live-manual/12/using-plug-ins/) and [recording automation](https://www.ableton.com/en/manual/automation-and-editing-envelopes/).
+
+For FL Studio, move a control, then use **Tools > Last tweaked > Create automation clip**. Confirm the intended name at the top of the menu. See [Image-Line's Tools menu](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/menu_tools.htm).
+
+MIDI CC1, CC7 and CC64 map to Mod Wheel, Output and Sustain. Pitch bend and channel pressure have dedicated parameters. Additional per-control CC mappings and VST3 Note Expression depend on host support. When a host intercepts CC1, automate the exposed Mod Wheel parameter directly.
+
+## Save a preset
+
+![Preset library with names and tags](media/collection.jpg)
+
+Click the sound name above the keyboard to open **Presets**. Choose **Save current**, edit the name, add tags with comma or Return, then save. Click a tag's cross to remove it. Search by name or tag. The small left and right arrows beside the current name step through factory sounds.
+
+Use the three-dot menu to open or export a `.synthall` file, inspect or edit Python, resample the current sound or release all notes. The library lives in `~/Library/Application Support/SYNTHALL/Presets/`. Copying a preset file into this directory makes it available the next time you open the library.
+
+## Collaborate
+
+1. Save the DAW project after the instrument loads. Save again if you want artwork that arrived later.
+2. Share the project or export one `.synthall` file. MIDI notes and automation lanes belong to the DAW project.
+3. The other musician installs the same SYNTHALL version on Apple silicon. The stored patch runs without Codex, a ChatGPT account, a separate Python installation or the original file path.
+
+A patch that plays a sampled layer embeds its audio. A spectral patch embeds derived coefficients. Check [what travels with a project](privacy.md) before sharing.
