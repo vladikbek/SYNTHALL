@@ -10,3 +10,5 @@ __pycache__/
 *.wav
 *.pkg
 *.zip
+.ruff_cache/
+*.dSYM/
