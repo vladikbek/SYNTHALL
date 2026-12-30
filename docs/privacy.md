@@ -1,22 +1,33 @@
-# Data flow
+# What travels with a sound
 
-SYNTHALL has two paths. The VST3 plays notes locally. Chat uses the official Codex CLI and your signed-in ChatGPT account. The app checks the account type before it asks a model for work. It has no API-key field.
+The VST3 runs the signal graph locally. A saved instrument needs no network connection to play. Chat uses Codex CLI with a ChatGPT sign-in. SYNTHALL checks that sign-in type before asking for work. There is no API-key input.
 
-| Action | What leaves the Mac through Codex |
+## When you use Chat
+
+| Action | Data sent through Codex |
 | --- | --- |
-| Play, automate, save, open a patch | Nothing required by playback |
-| Open Chat or check setup | Codex checks the account and available models |
-| Type a request | Message, up to six recent messages, the current patch source, name, tags and control settings |
-| Edit an existing sound with an audio-capable model | A short local audition may accompany the request |
-| Attach a reference and send | Decoded audio, pitch and envelope measurements, or a resized JPEG. A follow-up can include a rendered note and technical checks |
-| Dictate | The microphone recording for transcription when recording stops |
-| Record a sound | It stays in the composer until you send it. Local resynthesis works offline |
-| Create artwork | A separate image request uses a visual brief derived from short sound tags |
+| Open Chat or check setup | Account and available model capabilities |
+| Send a request or steer it | Your message, patch source, sound metadata, live settings and musical transport data. A fresh conversation can also receive prior messages from this instance. |
+| Send an attachment | Decoded audio, a resized image or both, plus audio measurements |
+| Refine the current instrument | A rendered note, optional original recording from this conversation, focused listening copies and comparisons |
+| Run a lab experiment | Requested measurements, plots and audio selected by the designer |
+| Dictate | Your recording for transcription when dictation stops |
+| Record a sound | The recording stays in the composer until you send it |
+| Create a cover | A separate visual brief from short English sound tags |
+| Research a technique | A public web search query formulated by the designer |
 
-The connection follows [OpenAI's Codex authentication and workspace rules](https://developers.openai.com/codex/auth/). Subscription usage and feature availability depend on the account. SYNTHALL never reads the CLI's credential file. The audio designer uses ephemeral sessions without inherited tools. Image generation uses a separate ephemeral CLI invocation. The CLI may keep images in its own generated-images folder.
+The CLI manages [authentication](https://developers.openai.com/codex/auth/). SYNTHALL does not read the credential file. The design session is ephemeral and uses a small set of tools. Search uses a separate invocation with public web access. The search tool accepts a short text query and has no attachment or file interface. Cover generation uses another ephemeral invocation. The CLI may keep image files in its own generated-images folder.
 
-The DAW state and exported presets include the Python source, compiled graph, parameter values, tags, reference spectra, used sampled layers and available cover art. Original image attachments, dictation, prompts, account identifiers and local source paths are not added to the patch format. User-written comments and names are part of the patch. Review them before exporting.
+One instrument uses one temporary design session. This lets later messages reuse earlier context, including audio that has already been supplied. The helper checks the account type before each request. It exits after 15 minutes of inactivity. Changing models, going back in history, opening a different patch or clearing the instrument retires the session. The next request can rebuild context from the editor's in-memory text history, current instrument and most recent reference. After compaction the designer can request the recording again. Closing the project releases that in-memory history.
 
-The editor retains recent conversation data in memory while the instance is loaded. The library is local. No telemetry service, open TCP port or application account is required. The microphone companion opens a private local socket for the recording session and stops when its connection closes.
+The plug-in does not write a local token cache. Codex controls prompt caching and context compaction. Diagnostic tests can request timing and usage counts. A cache hit does not mean an operation stayed offline. No token counters, CLI identifiers, measurements of account limits or conversation IDs are serialized in a preset.
 
-The Python interpreter is bundled in a separate helper. Generated code passes through a bounded syntax interpreter. Imports, arbitrary attribute access, external programs and file operations are outside the patch language. Session recall reads the signal graph directly. The stored source is inert unless explicitly submitted for editing.
+The private [lab](lab.md) and patch compiler interpret a bounded subset of Python. Generated code has no file, process, network or arbitrary attribute access. The lab can examine the active instrument and the audio supplied to this conversation. The microphone companion uses a local socket and terminates when its connection closes.
+
+## When you save or share
+
+The DAW state and exported presets contain the patch program, compiled graph, parameter values, tags, generated spectra and tables, any required sampled layers or impulse response, and available artwork. A spectral patch can reproduce a recording very closely. Treat its coefficients as sensitive if the recording is sensitive. Review any names and source comments before sharing.
+
+The editor keeps the conversation, the last active batch of audio references and undo history in memory for the loaded instance. Older messages keep their text as heavy card snapshots and image previews age out. Closing and reopening its window retains them. Starting a new sound clears that history. Saving and reopening a project restores the instrument without chat messages, source paths, account identifiers, transcription recordings or original image attachments.
+
+Preset files are local to the Mac. The plug-in runs no telemetry service or listening TCP port.

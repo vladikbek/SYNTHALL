@@ -1,5 +1,23 @@
 # Changes
 
+## 1.1.0 - Local preview
+
+### Play and edit
+
+- New instances start silent. The plus beside the preset name clears the current sound and conversation after confirmation. Saved presets remain in the library.
+- An edit keeps the current macro positions, including changes made while the designer is working. A request to set one control leaves the rest alone. Undo and Redo restore sound, settings and conversation together.
+- Repeated notes, velocity edits, missing or reused note IDs and stale note-offs have dedicated host tests. Project tempo, play state, beat position and meter are available to the instrument.
+- The host owns the editor window. The Chat tab indicates background work while Instrument stays playable. Select the wordmark for version and project details.
+
+### Design
+
+- Send another message during a request, including during the listening pass. The designer reviews the revised instrument before applying it. The original stays playable throughout.
+- Full-band stereo spectra keep note pitch independent of envelope timing. The writer can address partials, irregular velocity and time grids, continuous spectral clocks, lookup curves, custom feedback and stereo processing.
+- The lab can play MIDI gestures, measure amplitude and phase at an arbitrary frequency, inspect spectrograms, listen to real renders and turn measurements into editable parameters.
+- The ChatGPT session reuses a stable instruction prefix and the current conversation. Cover art runs separately. Installation and sharing are documented in English.
+
+See the [designer guide](docs/designer.md), [lab](docs/lab.md) and [validation report](docs/validation.md).
+
 ## 1.0.0 - 2026-12-30
 
 First macOS release for Apple silicon.

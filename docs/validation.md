@@ -1,44 +1,61 @@
-# Validation for 1.0.0
+# Validation for 1.1.0
 
-The tests below ran on one Apple silicon Mac. The Steinberg host loaded the built VST3 bundle from disk. The authoring helper ran as a separate process.
+Tests ran natively on one Apple silicon Mac. The test host loaded the VST3 from disk. It did not launch a DAW or use an audio device. Live and FL Studio instructions are based on the manufacturers' manuals. In-host behavior remains a separate check.
 
-## What passed
+## Release checks
 
-| Check | Result |
+| Area | Result |
 | --- | --- |
-| Steinberg SDK 3.8.1 validator | 47 passed, 0 failed |
-| Offline test suite | 9 groups, including corrupted state, silence, excessive limiting, mono cancellation and an unused control |
-| Factory bank | Eight patches compiled and passed native audio checks |
-| MIDI timing | Note event at frame 13, first nonzero output at frame 14 for Prism Keys. Host latency reported as zero |
-| Editor | Both views, knob gestures, the Dry switch, preview notes, patch history and reattachment |
-| Presets | Save, remove a tag, enter tags with commas, search and restore with art |
-| Second host | Pedalboard 0.9.26 recognized the instrument. CC1, pitch bend, sustain and channel pressure changed the audio. State restored with identical output across 64 and 128 frames |
-| Online | Text, simultaneous audio and image input, cover generation, dictation from recorded speech, and an edit from eight controls to twelve |
-| Microphone transport | Synthetic 48 kHz input returned exactly 24,000 mono frames in one second |
-| Distribution | The zip and package payloads were extracted, compared against the staged bundle, signature checked and loaded into the host |
+| Steinberg SDK validator | 47 passed, 0 failed |
+| Offline Python suites | 51 tests across the compiler, renderer, lab, conversation, revision decisions and saved state |
+| Empty instance | Silent before and after saving, resetting and reopening |
+| MIDI | Note offsets, velocity changes, ID reuse, missing IDs, stale note-offs, overlaps, sustain, pressure, wheel and bend |
+| Host transport | Position, tempo, time signature, seek and block-size changes |
+| Latency | Zero frames by default, 16 host frames at 2x and 4x |
+| Audio formats | Float and double host buffers, including 44.1, 48, 96 and 192 kHz |
+| Editor | Real attachment and follow-up, in-flight steering, receipts, tab changes, undo, redo, edit after undo, reset and a delayed cover after editor reattachment |
+| Presets | Save, add and remove tags, search, reload and keep the library across a reset |
+| Capture | A synthetic one-second input produced 48,000 mono samples. Dictation used a separate speech fixture |
+| Window | Move, resize, detach, reattach and a ScreenCaptureKit recording of the test host's own plug-in window |
+| Backward compatibility | Pedalboard opened state from 1.0 in a new process. Its legacy render matched the earlier output sample for sample |
+| Packages | Extract the PKG and ZIP, compare the payloads, verify ad hoc signatures, check module metadata and load both copies with the host |
 
-## Reference trials
+## Edits and decisions
 
-A private set of 36 input sounds covered 21 one-shots, 10 loops, four vocal clips and one texture. Twenty-two requests targeted resynthesis and fourteen used a sound for inspiration. All produced playable patches with eight controls including Release. Median first-series design time was 28.24 seconds with GPT-6.3 Astra on Medium, excluding artwork. Program behavior and service latency can change.
+The interactive test used the native editor and a real ChatGPT session. The host changed all eight macros, then asked for a timbre edit. A manual gesture and a VST3 parameter change arrived while work was in flight. After the edit the audio differed, all eight final positions matched, and Undo and Redo restored the corresponding program and chat. A second request changed only Delay to 21%. A new process reopened the resulting state.
 
-The final selection was rendered in fresh processes with network, child processes and the source volume blocked. Each of the 36 matched its own saved render sample for sample. This tests **recall**. It does not measure identity to the recording. Acoustic bodies, choirs, changing pitch and irregular transients remain difficult. The original recordings, generated reference bank and prompts are private.
+A separate run sent a request for a dotted-eighth delay during review. The first audition received a revision decision. The designer produced a tempo-dependent delay, auditioned again and approved the second result. Only one state reached the editor. Without additional user feedback, two acoustic studies took two and three auditions respectively. The reviewer made its own decisions. The result from a single reference was more convincing than the text-only keyboard study.
 
-## Complex designs
+The deterministic tests also exercise seven consecutive revisions, an invalid intermediate program, a new program sent with an approval, an interrupted review and an approval that races a user message. These test the state machine, not subjective sound quality.
 
-- Grand Arc Orchestra uses five distinct custom wavetable families. Ten table oscillators feed overlapping instrumental sections. The mod wheel changes the balance.
-- Serrated Jaw Bass uses a mono sub, a custom table, FM, moving notches and three independent gain curves. The low and high crossovers are 175 Hz and 2,350 Hz. This is a custom dynamics chain, without an external compressor.
-- Palmwood Guitar uses tuned feedback, a noise burst, body resonances, sympathetic vibration and a release brush. Its six voices keep long overlapping tails within a practical budget for this build.
+## Context and media
 
-At 48 kHz and a 64-frame buffer, one block lasts 1.333 ms. The host measured 1,125 consecutive blocks per patch, including modulation. Times measure the VST3 process call on the test machine. They are not system CPU percentages.
+One four-turn test used Astra at medium reasoning with a two-second stereo signal. The model identified which channel began first, recalled a project label and a changed tempo, called the lab to replay the recording and reported its duration. The client reported 828,400 usable context tokens. On a repeat run 16,785 of 17,003 input tokens came from cache on the second turn. The last turn used 17,367 cached tokens out of 17,578. These are observed values for one session, not a guaranteed cache rate.
 
-| Instrument | Held notes | Mean | 99th percentile |
-| --- | ---: | ---: | ---: |
-| Grand Arc Orchestra | 6 | 0.279 ms | 0.332 ms |
-| Serrated Jaw Bass | 1 | 0.026 ms | 0.034 ms |
-| Palmwood Guitar | 6 | 0.747 ms | 0.855 ms |
+An offline transport test used Codex CLI 0.180.0 against a local test responder with generated WAVs. With notification media omitted, the responder still received the same 35 byte-identical audio parts across the requests. The client returned zero redundant audio copies instead of nine. In both runs the first audio compaction followed 1,398 seconds retained plus another second submitted. All nine text messages survived. That separate audio budget can be reached long before the text window fills. This test measures transport, not model perception.
 
-All three completed this 64-frame run within the block duration. A separate guitar test at 128 frames recorded one late block in 562. A 30-layer stress patch with four notes went from 1.909 ms to 0.515 ms per 64-frame block after batching. It still had one outlier. A 512-layer stress patch with a single note missed 23 deadlines in 1,125 blocks. Large graphs may need fewer active voices, simpler modulation or a baked table.
+## Spectral reconstruction
 
-## Limits of these results
+A private exercise used 42 isolated references across a range of durations and spectra. The designer used a ChatGPT session through Codex CLI. Test material and reference-derived presets are excluded from the repository.
 
-Ableton Live, FL Studio, physical MIDI hardware, a live microphone permission prompt and a second physical Mac were not tested. The capture fixture exercises the recording transport with injected samples. The VST3 has a local ad hoc signature. The installer is unsigned and the release has no Apple notarization.
+Each comparison used the original sample rate, the detected anchor note, velocity 100, Output at 75%, centered Tune and the original envelope. The reference and render were subtracted directly with no time alignment. The median residual was **-92.5 dB relative to the input RMS**. Two floating-point sources exceeded full scale and received a linked gain reduction. The largest reduction was 1.24 dB. As a separate diagnostic, after fitting one common gain per stereo pair, the median residual was -92.6 dB.
+
+Across octave shifts, median cosine similarity of 5 ms smoothed amplitude envelopes was 0.993. The median change in the last audible window was 7.5 ms and the largest was 90 ms. Frequency shifts, the listening threshold and energy close to Nyquist can affect the measured endpoint. The note clock itself runs independently of pitch.
+
+The trials exposed a control-test blind spot. Ten early one-shot requests were rejected when the test moved Release only toward its maximum. The revised test checks both directions and an interior value. All ten passed a new run. These observations cover the tested recordings. They cannot establish that a synthesized instrument will sound identical on every key or that a text prompt will always produce a realistic instrument.
+
+## Processing probes
+
+- A host-buffer regression used calls of 1, 7, 16, 31 and 64 frames with two overlapping notes, a wheel gesture and note release. A separate VST3 host rendered five instruments in 31- and 128-frame buffers. Their float samples matched exactly.
+- On a stereo spectral instrument with shared feedback and reverb, eight active voices at 48 kHz in 64-frame blocks used about 19% of a block on average. No block missed the deadline in this 1,125-block run. This percentage describes one audio thread, not system CPU.
+- A sinusoid at 344.71 Hz with amplitude 0.29 and phase 0.31 radians verified the arbitrary-frequency meter. An irregular response grid with 1,024 partials produced a selected component at index 301. Changing the spectral envelope clock left the measured fundamental stable.
+
+- A 9.1 kHz saturated sine at 48 kHz produced a 20.7 kHz alias about 10 dB below the fundamental. With 2x oversampling the component was about 93 dB below it. This is one nonlinear test, not a general distortion specification.
+- A 250 ms stereo response was checked against offline linear convolution. The relative RMS difference was below -119 dB in each channel.
+- On the test machine, an eight-note spectral patch at 48 kHz and a 64-frame buffer used about 9% of the block period on average. A 12-note stress run had one late block out of 1,125. A dense 30-layer experiment used over half a block with four simultaneous notes. CPU demand depends on the program, voice count, buffer size and other work on the machine.
+
+## Boundaries
+
+The microphone test exercises the transport and conversion path with a known signal. It does not verify a physical microphone or an individual Mac's privacy permissions. Screen recording used one display. The package has no Apple Developer ID signature or notarization. The plug-in and helper have local ad hoc signatures.
+
+See [build and test](development.md) for the reproducible offline checks.
