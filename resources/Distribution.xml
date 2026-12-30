@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>SYNTHALL</title>
+  <organization>audio.synthall</organization>
+  <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
+  <domains enable_localSystem="false" enable_currentUserHome="true" enable_anywhere="false"/>
+  <volume-check>
+    <allowed-os-versions><os-version min="13.0"/></allowed-os-versions>
+  </volume-check>
+  <welcome file="Welcome.html" mime-type="text/html"/>
+  <conclusion file="Finish.html" mime-type="text/html"/>
+  <choices-outline><line choice="instrument"/></choices-outline>
+  <choice id="instrument" title="SYNTHALL VST3" visible="false">
+    <pkg-ref id="audio.synthall.instrument"/>
+  </choice>
+  <pkg-ref id="audio.synthall.instrument" version="1.0.0" onConclusion="none">#Instrument.pkg</pkg-ref>
+</installer-gui-script>
