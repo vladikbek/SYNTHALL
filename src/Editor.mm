@@ -4,12 +4,24 @@
 #include "LibraryLook.hpp"
 #include "ModelLook.hpp"
 #include "Ideas.hpp"
+#include "EditorWindow.hpp"
+#include "pluginterfaces/vst/ivsthostapplication.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <cstring>
 #import <QuartzCore/QuartzCore.h>
 
 using namespace look;
 using namespace synth;
+
+static bool liveHost(Instrument* instrument) {
+    if ([NSBundle.mainBundle.bundleIdentifier isEqual:@"com.ableton.live"]) return true;
+    FUnknownPtr<IHostApplication> host(instrument->getHostContext());
+    String128 name{};
+    if (!host || host->getName(name) != kResultOk) return false;
+    NSString* label = [NSString stringWithCharacters:reinterpret_cast<const unichar*>(name)
+                                              length:std::find(name, name + 128, 0) - name];
+    return [label hasPrefix:@"Ableton Live"] || [label isEqual:@"Live"];
+}
 
 @class SACanvas;
 @interface SAInput : NSTextView
@@ -23,7 +35,6 @@ using namespace synth;
 - (void)resizeHost:(NSSize)size;
 - (void)unmount;
 - (void)releaseKeys;
-- (BOOL)handleKey:(unichar)key down:(BOOL)down;
 - (int)parameterAt:(NSPoint)point;
 - (BOOL)readPasteboard:(NSPasteboard*)board;
 - (void)sendRequest;
@@ -170,6 +181,7 @@ enum MenuItem {
     NSArray* _remembered;
     NSDictionary* _before;
     __weak NSView* _parent;
+    SAEditorWindow* _presentation;
     double _stageStart, _progress;
     SALibrary* _library;
     NSMutableArray* _cards;
@@ -186,12 +198,11 @@ enum MenuItem {
     NSInteger _panel;
     BOOL _instrumentMode, _warn, _recording, _dictation, _dropping, _detached;
     double _expires, _phase, _started, _scroll, _maxScroll;
-    int _stage, _page, _hover, _drag, _root, _piano;
+    int _stage, _page, _hover, _drag, _firstWhite, _piano;
     NSPoint _last;
     float _dragValue;
     uint64_t _revision;
     bool _keyDown[128];
-    int _computer[128];
     uint32_t _playing[4];
     Values _lastValues;
     float _lastMeter;
@@ -201,17 +212,17 @@ enum MenuItem {
 - (instancetype)initWithInstrument:(Instrument*)instrument {
     if ((self = [super initWithFrame:rect(0, 0, W, H)])) {
         _instrument = instrument;
+        if (liveHost(instrument)) _presentation = [SAEditorWindow new];
         self.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
         self.wantsLayer = YES;
         _cards = [NSMutableArray array];
         _covers = [NSMutableSet set];
         _queue = [NSMutableArray array];
         _piano = -1;
-        _root = 48;
+        _firstWhite = 28;
         _drag = -1;
         _phase = .25;
         _ideas = ideas::draw();
-        std::fill_n(_computer, 128, -1);
         _composer = makeInput(rect(146, 351, 622, 66), self, false);
         _text = (SAInput*)_composer.documentView;
         _code = makeInput(rect(145, 156, 630, 324), self, true);
@@ -232,7 +243,6 @@ enum MenuItem {
         _model = ui[@"model"];
         _effort = valueOr(ui[@"effort"], @"medium");
         _instrumentMode = same ? [ui[@"instrument"] boolValue] : _instrument->version() > 1;
-        if (ui[@"root"]) _root = [ui[@"root"] intValue];
         [self refreshPatch];
         if ([_patch[@"empty"] boolValue]) _instrumentMode = NO;
         [self syncInput];
@@ -284,7 +294,6 @@ enum MenuItem {
     return YES;
 }
 
-// The VST host owns its native window, title, visibility and size.
 // Retain the editing session when the host temporarily removes the view.
 - (BOOL)mount:(NSView*)parent {
     if (_parent && _parent != parent) return NO;
@@ -295,11 +304,13 @@ enum MenuItem {
     return YES;
 }
 - (void)resizeHost:(NSSize)size {
+    if (_parent && self.superview != _parent) return;
     [self setFrame:NSMakeRect(0, 0, size.width, size.height)];
     self.bounds = rect(0, 0, W, H);
     self.needsDisplay = YES;
 }
 - (void)unmount {
+    [_presentation reset];
     [self releaseKeys];
     [self endGesture];
     [_microphone cancel];
@@ -314,6 +325,7 @@ enum MenuItem {
 - (void)detach {
     if (_detached) return;
     _detached = YES;
+    [_presentation reset];
     [self releaseKeys];
     [_timer invalidate];
     [NSNotificationCenter.defaultCenter removeObserver:self];
@@ -349,10 +361,6 @@ enum MenuItem {
     _patch = _instrument->snapshot();
     _revision = _instrument->version();
     _page = 0;
-    if (_patch[@"rootKey"]) {
-        int key = [_patch[@"rootKey"] intValue];
-        if (key < _root || key > _root + 36) _root = std::clamp((key / 12 - 1) * 12, 0, 84);
-    }
     self.needsDisplay = YES;
 }
 - (void)syncInput {
@@ -371,6 +379,7 @@ enum MenuItem {
 }
 - (void)update {
     if (!_instrument) return;
+    if (_presentation && _parent) [_presentation present:self inHost:_parent];
     if (_instrument->version() != _revision) {
         [self stopJob];
         [self retireConversation];
@@ -443,14 +452,20 @@ enum MenuItem {
     auto values = _instrument->values();
     int count = _instrument->count();
     bool changed = values != _lastValues || count != _lastCount || std::abs(meter - _lastMeter) > .001;
+    int follow = -1;
     for (int k = 0; k < 128; ++k) {
         unsigned mask = 1u << (k % 32);
         bool down = _instrument->playing(k);
         if (down != bool(_playing[k / 32] & mask)) {
+            if (down && !_keyDown[k] && (k < whiteKey(_firstWhite) || k > whiteKey(_firstWhite + 21)))
+                follow = k;
             _playing[k / 32] ^= mask;
             changed = true;
         }
     }
+    // Follow incoming MIDI only. A display offset never changes a note
+    // received from the host, and a mouse drag keeps its original key map.
+    if (follow >= 0 && _piano < 0) _firstWhite = std::clamp((follow / 12 - 1) * 7, 0, 53);
     if (changed || _pending || _recording || _panel == AboutPanel || meter > .0005) {
         _lastValues = values;
         _lastMeter = meter;
@@ -523,7 +538,8 @@ enum MenuItem {
     for (int i = 0; i < 128; ++i)
         playing[i] = _keyDown[i] || _instrument->playing(i);
     NSString* activity = !_pending && _nowCover && !_nowCover.finished ? @"Creating cover" : nil;
-    keyboard(_patch, values, _hover, _root, playing, meter, _instrument->count(), activity);
+    keyboard(_patch, values, _hover, _firstWhite, playing, meter, _instrument->count(), activity,
+             _presentation ? -2 : -1);
     disk(box(QuickSave), white([_patch[@"empty"] boolValue] ? .25 : .76));
     if (_panel == ResetPanel) confirmReset(_hover);
     if (_panel == AboutPanel) aboutPanel(_hover, _phase);
@@ -697,7 +713,6 @@ enum MenuItem {
     NSMutableDictionary* entry = [@{
         @"patch" : _instrument->snapshot(),
         @"chat" : _messages.copy,
-        @"root" : @(_root),
         @"scroll" : @(_scroll),
         @"page" : @(_page)
     } mutableCopy];
@@ -832,7 +847,7 @@ enum MenuItem {
     [self refreshPatch];
     _instrumentMode = NO;
     _panel = NoPanel;
-    _root = 48;
+    _firstWhite = 28;
     [self syncInput];
     [self.window makeFirstResponder:_text];
 }
@@ -858,7 +873,6 @@ enum MenuItem {
         [from removeLastObject];
         [_messages setArray:entry[@"chat"]];
         [_cards removeAllObjects];
-        _root = [entry[@"root"] intValue];
         _page = [entry[@"page"] intValue];
         _scroll = [entry[@"scroll"] doubleValue];
         _remembered = entry[@"originals"];
@@ -1574,11 +1588,6 @@ enum MenuItem {
         _page =
             std::clamp(_page + (action == PageUp ? 1 : -1), 0, (int([_patch[@"controls"] count]) - 1) / 8);
         break;
-    case Raise:
-    case Lower:
-        [self releaseKeys];
-        _root = std::clamp(_root + (action == Raise ? 12 : -12), 0, 84);
-        break;
     default:
         break;
     }
@@ -1630,8 +1639,7 @@ enum MenuItem {
     }
     int parameter = [self parameterAt:p];
     if (parameter >= 0) return FirstParameter + parameter;
-    for (int i : {Chat, InstrumentTab, Fresh, About, Undo, Redo, Setup, Presets, QuickSave, More, Lower,
-                  Raise, Keyboard})
+    for (int i : {Chat, InstrumentTab, Fresh, About, Undo, Redo, Setup, Presets, QuickSave, More, Keyboard})
         if (NSPointInRect(p, box(i))) return i;
     if (_instrumentMode) {
         if ([_patch[@"empty"] boolValue] && NSPointInRect(p, box(StartDesign))) return StartDesign;
@@ -1666,9 +1674,10 @@ enum MenuItem {
     if (!NSPointInRect(p, box(Keyboard))) return -1;
     for (bool black : {true, false})
         for (int i = 0; i < 22; ++i) {
-            if (black && (i == 21 || whiteKey(i + 1) - whiteKey(i) != 2)) continue;
+            if (black && (i == 21 || whiteKey(_firstWhite + i + 1) - whiteKey(_firstWhite + i) != 2))
+                continue;
             if (NSPointInRect(p, NSInsetRect(keyRect(i, black), black ? 0 : -.62, 0)))
-                return _root + whiteKey(i) + black;
+                return whiteKey(_firstWhite + i) + black;
         }
     return -1;
 }
@@ -1690,26 +1699,8 @@ enum MenuItem {
     if (!_instrument) return;
     for (int i = 0; i < 128; ++i)
         if (_keyDown[i]) [self key:i velocity:0];
-    std::fill_n(_computer, 128, -1);
     _piano = -1;
     [self endGesture];
-}
-- (BOOL)handleKey:(unichar)key down:(BOOL)down {
-    if (!_instrument || _panel || !key || key > 127 || self.window.firstResponder != self) return NO;
-    const char* keys = "awsedftgyhujkolp;";
-    int letter = std::tolower(int(key));
-    const char* ptr = std::strchr(keys, letter);
-    if (!ptr) return NO;
-    if (down) {
-        if (_computer[letter] < 0) {
-            _computer[letter] = _root + 12 + int(ptr - keys);
-            [self key:_computer[letter] velocity:.82f];
-        }
-    } else {
-        [self key:_computer[letter] velocity:0];
-        _computer[letter] = -1;
-    }
-    return YES;
 }
 - (void)keyDown:(NSEvent*)event {
     if (event.keyCode == 53) {
@@ -1732,13 +1723,8 @@ enum MenuItem {
             [self stepHistory:(event.modifierFlags & NSEventModifierFlagShift) != 0];
             return;
         }
-    } else if (s.length && [self handleKey:[s characterAtIndex:0] down:YES])
-        return;
+    }
     [super keyDown:event];
-}
-- (void)keyUp:(NSEvent*)event {
-    NSString* s = event.charactersIgnoringModifiers;
-    if (!s.length || ![self handleKey:[s characterAtIndex:0] down:NO]) [super keyUp:event];
 }
 - (BOOL)resignFirstResponder {
     [self releaseKeys];
@@ -1806,6 +1792,10 @@ enum MenuItem {
     if (!_instrument) return;
     NSPoint p = [self point:event];
     int hit = [self actionAt:p];
+    if (!hit && [_presentation ownsPresentation:self.window] && p.y < 58 && !_panel) {
+        [self.window performWindowDragWithEvent:event];
+        return;
+    }
     if (!hit && !_panel && !_instrumentMode && NSPointInRect(p, composer(_files.count && !_sentDraft))) {
         [self.window makeFirstResponder:_text];
         return;
@@ -1935,12 +1925,6 @@ class View final : public EditorView, public IParameterFinder {
         if (slot < 0) return kResultFalse;
         result = paramID(slot);
         return kResultTrue;
-    }
-    tresult PLUGIN_API onKeyDown(char16 key, int16, int16 modifiers) override {
-        return !modifiers && [canvas handleKey:key down:YES] ? kResultTrue : kResultFalse;
-    }
-    tresult PLUGIN_API onKeyUp(char16 key, int16, int16) override {
-        return [canvas handleKey:key down:NO] ? kResultTrue : kResultFalse;
     }
     tresult PLUGIN_API onFocus(TBool focus) override {
         if (!focus) [canvas releaseKeys];

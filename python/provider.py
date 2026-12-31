@@ -192,7 +192,7 @@ class Server:
             self.rpc(
                 "initialize",
                 {
-                    "clientInfo": {"name": "synthall", "title": "SYNTHALL", "version": "1.1.0"},
+                    "clientInfo": {"name": "synthall", "title": "SYNTHALL", "version": "1.1.1"},
                     "capabilities": {"experimentalApi": True},
                 },
             )

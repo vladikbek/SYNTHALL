@@ -2,9 +2,13 @@
 
 ## Start a sound
 
-Load SYNTHALL on a MIDI instrument track. A new instance opens in Chat and makes no sound until you create or load an instrument. Play a controller, click the keys at the bottom or use the computer keyboard when the plug-in has focus. A, W, S, E and D start at C, C sharp, D, D sharp and E. The two arrows on the left move the keyboard by octaves.
+Load SYNTHALL on a MIDI instrument track. A new instance opens in Chat and makes no sound until you create or load an instrument. Play a controller or click the piano keys. When incoming MIDI moves outside the displayed range, the keyboard follows it. Only the visible keys change. The incoming pitch and the sound's tuning stay the same.
 
-Arm the MIDI track in your DAW to record a hardware keyboard. The on-screen and computer keys audition the instrument and send note events on an optional VST3 output. Recording those events depends on the host's plug-in MIDI routing. Use the DAW's own computer MIDI keyboard when the host does not expose that output.
+Arm the MIDI track in your DAW and use its computer MIDI keyboard and octave commands. SYNTHALL leaves the note keys to the host. In Live, MIDI note 60 is labeled C3. The on-screen keys still audition the instrument and send notes on the optional VST3 output. Recording those events depends on the host's plug-in MIDI routing.
+
+## Window in Live
+
+Open the editor with Live's standard plug-in window control. SYNTHALL requests an independent macOS window automatically. Drag the title bar or an empty part of the top strip. No global Live preferences are changed. Live still controls when it opens and closes plug-in views, including its Auto-Hide option.
 
 ## Make a sound
 

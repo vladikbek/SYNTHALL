@@ -4,9 +4,9 @@ You need an Apple silicon Mac, macOS 13 or later and a host that accepts VST3 in
 
 ## Install this preview
 
-If you have the local 1.1.0 package, use it with its supplied checksums. The 1.1.0 preview is not on the public releases page. You can also [build this checkout](development.md). Use the following request with the ZIP and checksum file attached.
+If you have the local 1.1.1 package, use it with its supplied checksums. The 1.1.1 preview is not on the public releases page. You can also [build this checkout](development.md). Use the following request with the ZIP and checksum file attached.
 
-> Install this local SYNTHALL 1.1.0 VST3 for my user only. Verify the attached ZIP against its supplied checksum, check that the host is closed, back up the current bundle and install the complete plug-in. Confirm arm64, version and signature. Keep my presets, projects and security settings unchanged.
+> Install this local SYNTHALL 1.1.1 VST3 for my user only. Verify the attached ZIP against its supplied checksum, check that the host is closed, back up the current bundle and install the complete plug-in. Confirm arm64, version and signature. Keep my presets, projects and security settings unchanged.
 
 ## Ask your coding agent to install a public release
 
@@ -32,8 +32,8 @@ For manual installation, unzip the VST3 archive. In Finder press **Shift + Comma
 The release includes `SHA256SUMS.txt`. In Terminal, open the folder containing the downloaded files and run the line that matches your download.
 
 ```sh
-shasum -a 256 SYNTHALL-1.1.0-macOS-arm64.pkg
-shasum -a 256 SYNTHALL-1.1.0-macOS-arm64.zip
+shasum -a 256 SYNTHALL-1.1.1-macOS-arm64.pkg
+shasum -a 256 SYNTHALL-1.1.1-macOS-arm64.zip
 ```
 
 For another version, substitute its actual filenames. Compare the result with the corresponding line in the matching checksum file. The bundle uses a local ad hoc signature. The package has no Developer ID Installer signature or Apple notarization. If macOS blocks the package, review [Apple's instructions for opening a trusted download](https://support.apple.com/en-us/102445). You can also build from [the source](development.md).

@@ -97,15 +97,25 @@ class Monitor final : public IComponentHandler {
     }
 };
 
+// Exercise the Live window policy without starting a DAW or opening a project.
+struct WindowTestHost final : HostApplication {
+    tresult PLUGIN_API getName(String128 name) override {
+        constexpr char16 label[] = u"Ableton Live";
+        std::copy(std::begin(label), std::end(label), name);
+        return kResultOk;
+    }
+};
 struct Host {
     VST3::Hosting::Module::Ptr module;
-    IPtr<HostApplication> app = owned(new HostApplication);
+    IPtr<HostApplication> app;
     IPtr<IComponent> component;
     FUnknownPtr<IAudioProcessor> audio;
     FUnknownPtr<IEditController> editor;
     Monitor monitor;
     double hz;
-    explicit Host(const char* path, double sr = rate, int type = kSample32) : hz(sr) {
+    explicit Host(const char* path, double sr = rate, int type = kSample32, bool windowTest = false)
+        : app(owned(windowTest ? static_cast<HostApplication*>(new WindowTestHost) : new HostApplication)),
+          hz(sr) {
         std::string error;
         module = VST3::Hosting::Module::create(path, error);
         if (!module) fprintf(stderr, "%s\n", error.c_str());
@@ -718,6 +728,104 @@ void drop(NSView* canvas, NSString* path) {
     [input.draggingPasteboard releaseGlobally];
 }
 
+void windowTest(Host& h, NSString* out) {
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    [NSApp finishLaunching];
+    h.json(fixture(0));
+    auto view = owned(h.editor->createView(ViewType::kEditor));
+    CHECK(view);
+    auto style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable;
+    auto* project = [[NSWindow alloc] initWithContentRect:NSMakeRect(12, 32, 1220, 810)
+                                                styleMask:style
+                                                  backing:NSBackingStoreBuffered
+                                                    defer:NO];
+    auto* panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(26, 45, 920, 660)
+                                             styleMask:style
+                                               backing:NSBackingStoreBuffered
+                                                 defer:NO];
+    project.releasedWhenClosed = panel.releasedWhenClosed = NO;
+    panel.title = @"SYNTHALL";
+    panel.hidesOnDeactivate = YES;
+    panel.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle |
+                               NSWindowCollectionBehaviorAuxiliary;
+    auto behavior = panel.collectionBehavior;
+    auto projectFlags = project.collectionBehavior;
+    [project orderBack:nil];
+    [project addChildWindow:panel ordered:NSWindowAbove];
+    OK(view->attached((__bridge void*)panel.contentView, kPlatformTypeNSView));
+    [panel orderBack:nil];
+    spin(.15);
+    NSView* canvas = panel.contentView.subviews.firstObject;
+    CHECK(canvas && canvas.window == panel && !panel.parentWindow && panel.visible);
+    CHECK(!panel.hidesOnDeactivate && panel.movable);
+    CHECK(panel.collectionBehavior & NSWindowCollectionBehaviorManaged);
+    CHECK(panel.collectionBehavior & NSWindowCollectionBehaviorPrimary);
+    CHECK(panel.collectionBehavior & NSWindowCollectionBehaviorParticipatesInCycle);
+    CHECK(!(panel.collectionBehavior & NSWindowCollectionBehaviorTransient));
+    auto pos = panel.frame.origin;
+    [project setFrameOrigin:NSMakePoint(65, 80)];
+    CHECK(NSEqualPoints(panel.frame.origin, pos));
+    [panel setFrameOrigin:NSMakePoint(92, 103)];
+    CHECK(!NSEqualPoints(panel.frame.origin, pos));
+    CHECK(project.collectionBehavior == projectFlags);
+    CHECK(view->onKeyDown('a', 0, 0) == kResultFalse && view->onKeyUp('a', 0, 0) == kResultFalse);
+    EventList notes, outgoing;
+    ParameterChanges edits(4);
+    float l[64], r[64];
+    auto play = [&]() {
+        h.run(64, l, r, notes, edits, &outgoing);
+        notes.clear();
+        spin(.075);
+    };
+    play();
+    CHECK(!outgoing.getEventCount());
+    auto checkKey = [&](double x, int expected) {
+        outgoing.clear();
+        mouse(canvas, NSEventTypeLeftMouseDown, x, 618);
+        play();
+        CHECK(outgoing.getEventCount() == 1 && outgoing.getEventByIndex(0)->noteOn.pitch == expected);
+        mouse(canvas, NSEventTypeLeftMouseUp, x, 618);
+        play();
+        CHECK(outgoing.getEventCount() == 2 && outgoing.getEventByIndex(1)->noteOff.pitch == expected);
+        outgoing.clear();
+    };
+    checkKey(130, 48);
+    Host::note(notes, 24, 0, true, .8f, 141);
+    play();
+    CHECK(!outgoing.getEventCount());
+    checkKey(378, 24);
+    Host::note(notes, 24, 0, false, 0, 141);
+    play();
+    Host::note(notes, 127, 0, true, .8f, 145);
+    play();
+    shot(canvas, out, @"upper-register");
+    Host::note(notes, 127, 0, false, 0, 145);
+    play();
+    checkKey(872, 127);
+    Host::note(notes, 60, 0, true, .86f, 146);
+    play();
+    shot(canvas, out, @"editor");
+    OK(view->removed());
+    CHECK(!canvas.window && panel.collectionBehavior == behavior && panel.parentWindow == project);
+    [project removeChildWindow:panel];
+    [panel close];
+    NSView* slot = [[NSView alloc] initWithFrame:NSMakeRect(8, 12, 920, 660)];
+    [project.contentView addSubview:slot];
+    OK(view->attached((__bridge void*)slot, kPlatformTypeNSView));
+    spin(.12);
+    NSWindow* independent = canvas.window;
+    CHECK(independent && independent != project && !independent.parentWindow && independent.visible);
+    CHECK(project.collectionBehavior == projectFlags);
+    [independent setContentSize:NSMakeSize(1104, 792)];
+    spin(.1);
+    CHECK(std::abs(NSWidth(canvas.frame) - 1104) < .001 && std::abs(NSWidth(canvas.bounds) - 920) < .001);
+    OK(view->removed());
+    CHECK(!independent.visible && !canvas.window && !slot.subviews.count);
+    [project close];
+    printf("Independent editor, parent restoration, keyboard routing and MIDI range passed\n");
+}
+
 void ui(Host& h, NSString* out, bool online, bool library, NSString* reference) {
     if (library) h.json(fixture(0));
     [NSApplication sharedApplication];
@@ -792,8 +900,8 @@ void ui(Host& h, NSString* out, bool online, bool library, NSString* reference) 
     mouse(canvas, NSEventTypeLeftMouseUp, 408, 621);
     h.run(block, l, r, midi, changes, &outgoing);
     CHECK(outgoing.getEventCount() == 2 && outgoing.getEventByIndex(1)->type == Event::kNoteOffEvent);
-    OK(view->onKeyDown('a', 0, 0));
-    OK(view->onKeyUp('a', 0, 0));
+    CHECK(view->onKeyDown('a', 0, 0) == kResultFalse);
+    CHECK(view->onKeyUp('a', 0, 0) == kResultFalse);
     click(canvas, 256, 517);
     spin(.16);
     shot(canvas, out, @"new");
@@ -868,7 +976,11 @@ int main(int argc, char** argv) {
     @autoreleasepool {
         CHECK(argc >= 3);
         std::string mode = argv[2];
-        Host h(argv[1]);
+        Host h(argv[1], rate, kSample32, mode == "window");
+        if (mode == "window" && argc == 4) {
+            windowTest(h, @(argv[3]));
+            return 0;
+        }
         if (mode == "test") {
             test(h);
             for (auto sr : {44100., 48000., 96000., 192000.}) {

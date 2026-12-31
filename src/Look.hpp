@@ -203,8 +203,6 @@ enum Action : int {
     Prompt1,
     Prompt2,
     Prompt3,
-    Lower,
-    Raise,
     Keyboard,
     More,
     PageDown,
@@ -286,20 +284,16 @@ inline NSRect box(int id) {
         return rect(29, 499, 210, 36);
     case More:
         return rect(308, 501, 32, 32);
-    case Lower:
-        return rect(31, 612, 31, 26);
-    case Raise:
-        return rect(31, 546, 31, 26);
     case Keyboard:
-        return rect(157, 546, 731, 88);
+        return rect(114, 546, 774, 88);
     case PageDown:
         return rect(781, 206, 30, 26);
     case PageUp:
         return rect(851, 206, 30, 26);
     case FirstParameter + Bend:
-        return rect(73, 546, 33, 88);
+        return rect(30, 546, 33, 88);
     case FirstParameter + Wheel:
-        return rect(111, 546, 33, 88);
+        return rect(68, 546, 33, 88);
     case FirstParameter + Dry:
         return rect(597, 504, 63, 26);
     case FirstParameter + Master:
@@ -512,10 +506,10 @@ inline NSRect keyRect(int i, bool black) {
     if (black) return rect(r.origin.x + (i + 1) * w - w * .32, r.origin.y - 1, w * .64, 55);
     return rect(r.origin.x + i * w + .6, r.origin.y, w - 1.2, r.size.height);
 }
-inline void keyboard(NSDictionary* state, const Values& v, int hover, int root, const bool* pressed,
-                     float level, int count, NSString* activity = nil) {
+inline void keyboard(NSDictionary* state, const Values& v, int hover, int firstWhite, const bool* pressed,
+                     float level, int count, NSString* activity, int octaveLabelOffset) {
     line({32, 490}, {888, 490}, white(.065));
-    for (int i : {Presets, Fresh, More, Raise, Lower, QuickSave})
+    for (int i : {Presets, Fresh, More, QuickSave})
         if (i == hover) fill(box(i), 10, white(.07));
     bool silent = [state[@"empty"] boolValue];
     icon(silent ? @"tray" : @"waveform.path", rect(34, 500, 28, 34), accent(), 20);
@@ -528,7 +522,8 @@ inline void keyboard(NSDictionary* state, const Values& v, int hover, int root, 
     if (state[@"rootKey"] && !count) {
         int key = [state[@"rootKey"] intValue];
         NSArray* names = @[ @"C", @"C#", @"D", @"D#", @"E", @"F", @"F#", @"G", @"G#", @"A", @"A#", @"B" ];
-        poly = [NSString stringWithFormat:@"%@   /   Root %@%d", poly, names[key % 12], key / 12 - 1];
+        poly = [NSString
+            stringWithFormat:@"%@   /   Root %@%d", poly, names[key % 12], key / 12 + octaveLabelOffset];
     }
     if (activity.length)
         centered(activity, rect(373, 500, 218, 34), 11.4, 550, accent());
@@ -549,10 +544,6 @@ inline void keyboard(NSDictionary* state, const Values& v, int hover, int root, 
         fill(rect(slider.origin.x, 522, slider.size.width * std::min(1.f, level), 2), 1, tint(.15));
     label([NSString stringWithFormat:@"%d%%", int(std::round(v[Master] * 100))], rect(841, 499, 45, 36), 12.5,
           580, white(.76), NSTextAlignmentRight);
-    fill(rect(30, 546, 33, 88), 9, white(.055));
-    icon(@"chevron.up", box(Raise), muted(), 13);
-    icon(@"chevron.down", box(Lower), muted(), 13);
-    centered([NSString stringWithFormat:@"C%d", root / 12 - 1], rect(29, 577, 35, 25), 12, 590, ink());
     for (int i : {Bend, Wheel}) {
         NSRect r = box(FirstParameter + i);
         gradient(r, 8, rgb(0x28272d), rgb(0x1c1c21));
@@ -566,8 +557,8 @@ inline void keyboard(NSDictionary* state, const Values& v, int hover, int root, 
     }
     for (bool black : {false, true})
         for (int i = 0; i < 22; ++i) {
-            if (black && (i == 21 || whiteKey(i + 1) - whiteKey(i) != 2)) continue;
-            int key = root + whiteKey(i) + black;
+            if (black && (i == 21 || whiteKey(firstWhite + i + 1) - whiteKey(firstWhite + i) != 2)) continue;
+            int key = whiteKey(firstWhite + i) + black;
             bool down = key <= 127 && pressed[key];
             auto r = keyRect(i, black);
             if (black) {
@@ -583,7 +574,7 @@ inline void keyboard(NSDictionary* state, const Values& v, int hover, int root, 
                 if (state[@"rootKey"] && key == [state[@"rootKey"] intValue])
                     fill(rect(NSMidX(r) - 6, NSMaxY(r) - 5, 12, 2.5), 1.25, rgb(0x7449b9));
                 if (key % 12 == 0)
-                    centered([NSString stringWithFormat:@"C%d", key / 12 - 1],
+                    centered([NSString stringWithFormat:@"C%d", key / 12 + octaveLabelOffset],
                              rect(r.origin.x, 610, r.size.width, 17), 10, 640, rgb(0x54515e, .7));
             }
         }

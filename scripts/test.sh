@@ -28,5 +28,6 @@ if [[ "${GUI_TESTS:-0}" == 1 ]]; then
   scripts/test-capture.sh "$BUILD_DIR"
   qa="$(mktemp -d "$BUILD_DIR/ui.XXXXXXXX")"
   mkdir -p "$qa/home"
+  CFFIXED_USER_HOME="$qa/home" HOME="$qa/home" "$BUILD_DIR/synthall-host" "$plugin" window "$qa"
   CFFIXED_USER_HOME="$qa/home" HOME="$qa/home" "$BUILD_DIR/synthall-host" "$plugin" library "$qa"
 fi

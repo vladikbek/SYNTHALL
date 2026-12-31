@@ -1,4 +1,4 @@
-# Validation for 1.1.0
+# Validation for 1.1.1
 
 Tests ran natively on one Apple silicon Mac. The test host loaded the VST3 from disk. It did not launch a DAW or use an audio device. Live and FL Studio instructions are based on the manufacturers' manuals. In-host behavior remains a separate check.
 
@@ -20,7 +20,13 @@ Tests ran natively on one Apple silicon Mac. The test host loaded the VST3 from 
 | Backward compatibility | Pedalboard opened state from 1.0 in a new process. Its legacy render matched the earlier output sample for sample |
 | Packages | Extract the PKG and ZIP, compare the payloads, verify ad hoc signatures, check module metadata and load both copies with the host |
 
-## Edits and decisions
+## Window and keyboard
+
+The 1.1.1 window test uses the Steinberg host with a simulated Live host name. It attaches the editor to a transient child panel and then to a slot inside a larger document. It checks independent movement, resizing, cleanup and restoration of the original window properties. A separate ScreenCaptureKit run recorded just the editor. The MIDI test verifies computer key pass-through, click-generated note numbers, and low and high register changes through note 127.
+
+These are controlled host tests. They do not establish how a particular Live installation groups windows on a second display or in Stage Manager.
+
+## Edits and decisions in 1.1.0
 
 The interactive test used the native editor and a real ChatGPT session. The host changed all eight macros, then asked for a timbre edit. A manual gesture and a VST3 parameter change arrived while work was in flight. After the edit the audio differed, all eight final positions matched, and Undo and Redo restored the corresponding program and chat. A second request changed only Delay to 21%. A new process reopened the resulting state.
 

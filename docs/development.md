@@ -56,7 +56,7 @@ Host parameter numbers stay stable across an edit. The compiler matches labels f
 - The Python program, waveform functions, spectral response functions and custom processors live in the patch. An audio thread does not load generated code or libraries. Opening an older project validates data without interpreting the Python source.
 - `Engine::process` processes oversampled patches internally and decimates through a windowed sinc filter. The processor notifies the host about changes to its 16-frame delay. Default patches report zero.
 - The [convolver](../src/Convolution.cpp) evaluates the first 128 response taps directly and schedules the remaining partitions ahead of time. It prepares kernels at the processing rate outside playback.
-- The host owns the editor window. The plug-in keeps its canvas for the lifetime of the instrument so in-flight work can finish while the view is detached. Conversation history stays in memory.
+- The host owns the VST3 view lifetime. In Live the [window adapter](../src/EditorWindow.hpp) detaches the dedicated editor panel from the arrangement and requests a managed primary window. It restores the panel properties on removal. For a slot embedded in a larger project view, it creates its own resizable window and leaves the surrounding window unchanged. Other hosts retain their own window behavior. The plug-in keeps its canvas for the lifetime of the instrument so in-flight work can finish while the view is detached. Conversation history stays in memory.
 
 ## Compatibility
 

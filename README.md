@@ -5,7 +5,7 @@
 <h1 align="center">SYNTHALL</h1>
 <p align="center">A VST3 instrument you design in chat and play over MIDI.</p>
 <p align="center">
-  <strong>1.1.0 preview</strong> &nbsp; / &nbsp; Apple silicon &nbsp; / &nbsp; macOS 13+ &nbsp; / &nbsp; MIT
+  <strong>1.1.1 preview</strong> &nbsp; / &nbsp; Apple silicon &nbsp; / &nbsp; macOS 13+ &nbsp; / &nbsp; MIT
 </p>
 <p align="center">
   <a href="https://github.com/vladikbek/SYNTHALL/releases"><strong>Published builds</strong></a> &nbsp; | &nbsp;

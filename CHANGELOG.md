@@ -1,5 +1,11 @@
 # Changes
 
+## 1.1.1 - Local preview
+
+- In Live, the editor opens as an independent window. Drag the title or unused header area to move it.
+- The keyboard now follows incoming MIDI. Host shortcuts control computer notes and octaves. Removing the octave selector gives the playable keys more space.
+- Added host tests for panel movement, resizing, view removal and MIDI range changes.
+
 ## 1.1.0 - Local preview
 
 ### Play and edit
