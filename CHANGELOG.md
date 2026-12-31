@@ -1,19 +1,21 @@
 # Changes
 
-## 1.1.1 - Local preview
+## 1.1.1 - 2026-12-31
 
 - In Live, the editor opens as an independent window. Drag the title or unused header area to move it.
 - The keyboard now follows incoming MIDI. Host shortcuts control computer notes and octaves. Removing the octave selector gives the playable keys more space.
+- Fixed the doubled bottom stroke on the save icon.
+- Verified per-patch pitch bend depth, including changes requested in Chat and ranges driven by an automatable macro.
 - Added host tests for panel movement, resizing, view removal and MIDI range changes.
 
-## 1.1.0 - Local preview
+### Included from the 1.1 development cycle
 
 ### Play and edit
 
 - New instances start silent. The plus beside the preset name clears the current sound and conversation after confirmation. Saved presets remain in the library.
 - An edit keeps the current macro positions, including changes made while the designer is working. A request to set one control leaves the rest alone. Undo and Redo restore sound, settings and conversation together.
 - Repeated notes, velocity edits, missing or reused note IDs and stale note-offs have dedicated host tests. Project tempo, play state, beat position and meter are available to the instrument.
-- The host owns the editor window. The Chat tab indicates background work while Instrument stays playable. Select the wordmark for version and project details.
+- The Chat tab indicates background work while Instrument stays playable. Select the wordmark for version and project details.
 
 ### Design
 

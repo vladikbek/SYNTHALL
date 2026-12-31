@@ -2,11 +2,9 @@
 
 You need an Apple silicon Mac, macOS 13 or later and a host that accepts VST3 instruments. Use the native arm64 version of the host. There is no Audio Unit, VST2 or Intel binary.
 
-## Install this preview
+## Download 1.1.1
 
-If you have the local 1.1.1 package, use it with its supplied checksums. The 1.1.1 preview is not on the public releases page. You can also [build this checkout](development.md). Use the following request with the ZIP and checksum file attached.
-
-> Install this local SYNTHALL 1.1.1 VST3 for my user only. Verify the attached ZIP against its supplied checksum, check that the host is closed, back up the current bundle and install the complete plug-in. Confirm arm64, version and signature. Keep my presets, projects and security settings unchanged.
+[macOS installer](https://github.com/vladikbek/SYNTHALL/releases/download/v1.1.1/SYNTHALL-1.1.1-macOS-arm64.pkg) | [VST3 ZIP](https://github.com/vladikbek/SYNTHALL/releases/download/v1.1.1/SYNTHALL-1.1.1-macOS-arm64.zip) | [SHA-256 checksums](https://github.com/vladikbek/SYNTHALL/releases/download/v1.1.1/SHA256SUMS.txt)
 
 ## Ask your coding agent to install a public release
 

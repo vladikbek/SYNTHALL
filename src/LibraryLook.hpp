@@ -4,7 +4,8 @@
 namespace look {
 inline void disk(NSRect r, NSColor* c) {
     NSPoint p = center(r);
-    // A single outline and just two slots, at the same weight as the plus.
+    // The lower slot shares the outer baseline. Stroke each edge once,
+    // including when the disabled icon is translucent.
     NSBezierPath* path = [NSBezierPath bezierPath];
     [path moveToPoint:{p.x - 4.5, p.y - 6.5}];
     [path lineToPoint:{p.x + 2.5, p.y - 6.5}];
@@ -21,14 +22,22 @@ inline void disk(NSRect r, NSColor* c) {
     [path curveToPoint:{p.x - 4.5, p.y - 6.5}
          controlPoint1:{p.x - 6.5, p.y - 6}
          controlPoint2:{p.x - 6, p.y - 6.5}];
+    [path closePath];
+    [path moveToPoint:{p.x - 3.3, p.y + 6.5}];
+    [path lineToPoint:{p.x - 3.3, p.y + 1.9}];
+    [path curveToPoint:{p.x - 2.3, p.y + .9}
+         controlPoint1:{p.x - 3.3, p.y + 1.3}
+         controlPoint2:{p.x - 2.9, p.y + .9}];
+    [path lineToPoint:{p.x + 2.3, p.y + .9}];
+    [path curveToPoint:{p.x + 3.3, p.y + 1.9}
+         controlPoint1:{p.x + 2.9, p.y + .9}
+         controlPoint2:{p.x + 3.3, p.y + 1.3}];
+    [path lineToPoint:{p.x + 3.3, p.y + 6.5}];
     path.lineJoinStyle = NSLineJoinStyleRound;
     path.lineWidth = 1.5;
     [c setStroke];
     [path stroke];
     line({p.x - 2.3, p.y - 3.5}, {p.x + 1, p.y - 3.5}, c, 1.5);
-    auto slot = rounded(rect(p.x - 3.3, p.y + .9, 6.6, 5.6), 1);
-    slot.lineWidth = 1.45;
-    [slot stroke];
 }
 inline NSRect libraryFrame() {
     return rect(170, 59, 580, 542);

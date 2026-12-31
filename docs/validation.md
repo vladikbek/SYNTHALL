@@ -20,6 +20,18 @@ Tests ran natively on one Apple silicon Mac. The test host loaded the VST3 from 
 | Backward compatibility | Pedalboard opened state from 1.0 in a new process. Its legacy render matched the earlier output sample for sample |
 | Packages | Extract the PKG and ZIP, compare the payloads, verify ad hoc signatures, check module metadata and load both copies with the host |
 
+## Pitch bend
+
+Two consecutive Chat edits changed a sustained A4 test instrument from ±2 semitones to ±12 and then ±7. The renderer measured the following frequencies after smoothing settled. All eight control positions and labels stayed unchanged.
+
+| Range | Full down | Center | Full up |
+| --- | ---: | ---: | ---: |
+| ±2 | 391.995 Hz | 440 Hz | 493.883 Hz |
+| ±12 | 220 Hz | 440 Hz | 880 Hz |
+| ±7 | 293.665 Hz | 440 Hz | 659.255 Hz |
+
+The offline host also verifies parameter 1033 after saving and restoring state, including a macro-controlled depth. Each measurement must be within one cent of the target.
+
 ## Window and keyboard
 
 The 1.1.1 window test uses the Steinberg host with a simulated Live host name. It attaches the editor to a transient child panel and then to a slot inside a larger document. It checks independent movement, resizing, cleanup and restoration of the original window properties. A separate ScreenCaptureKit run recorded just the editor. The MIDI test verifies computer key pass-through, click-generated note numbers, and low and high register changes through note 127.

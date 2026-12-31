@@ -320,6 +320,32 @@ void noteEdits(Host& h) {
     printf("Velocity edits, idless retriggers, stale note-offs and key changes passed\n");
 }
 
+void bendTest(Host& h) {
+    // Measure the output after the host automation ramp and parameter smoothing.
+    for (int index : {9, 11, 12}) {
+        h.json(fixture(index));
+        if (index == 12) OK(h.editor->setParamNormalized(first, 7. / 24));
+        auto saved = h.state();
+        double depth = index == 9 ? 2 : index == 11 ? 12 : 7;
+        for (double position : {0., .5, 1.}) {
+            CHECK(h.restore(saved));
+            auto y = h.play(69, .8f, rate, 1, 64, bend, position, false, rate - 1);
+            int crossings = 0;
+            double start = 0, last = 0;
+            for (int i = rate / 4; i < rate * 3 / 4; ++i) {
+                float a = y[2 * i], b = y[2 * i + 2];
+                if (a >= 0 || b < 0) continue;
+                last = i - a / (b - a);
+                if (!crossings++) start = last;
+            }
+            CHECK(crossings > 2);
+            double hz = (crossings - 1) * rate / (last - start);
+            CHECK(std::abs(12 * std::log2(hz / 440.) - (position * 2 - 1) * depth) < .01);
+        }
+    }
+    printf("Pitch bend range, macro depth and saved tuning passed\n");
+}
+
 void clockTest(Host& h) {
     h.json(fixture(10));
     auto take = [&](double bpm, double ppq, int numerator, int denominator, int buffer) {
@@ -362,6 +388,7 @@ void test(Host& h) {
     CHECK([h.patch()[@"empty"] boolValue]);
     CHECK(rms(h.play()) == 0);
     noteEdits(h);
+    bendTest(h);
     clockTest(h);
     CHECK(h.restore(empty));
     CHECK(rms(h.play(48, .9, 12000, 4)) == 0);

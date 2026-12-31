@@ -5,10 +5,11 @@
 <h1 align="center">SYNTHALL</h1>
 <p align="center">A VST3 instrument you design in chat and play over MIDI.</p>
 <p align="center">
-  <strong>1.1.1 preview</strong> &nbsp; / &nbsp; Apple silicon &nbsp; / &nbsp; macOS 13+ &nbsp; / &nbsp; MIT
+  <strong>1.1.1</strong> &nbsp; / &nbsp; Apple silicon &nbsp; / &nbsp; macOS 13+ &nbsp; / &nbsp; MIT
 </p>
 <p align="center">
-  <a href="https://github.com/vladikbek/SYNTHALL/releases"><strong>Published builds</strong></a> &nbsp; | &nbsp;
+  <a href="https://github.com/vladikbek/SYNTHALL/releases/download/v1.1.1/SYNTHALL-1.1.1-macOS-arm64.pkg"><strong>Download installer</strong></a> &nbsp; | &nbsp;
+  <a href="https://github.com/vladikbek/SYNTHALL/releases/download/v1.1.1/SYNTHALL-1.1.1-macOS-arm64.zip">VST3 ZIP</a> &nbsp; | &nbsp;
   <a href="docs/development.md">Build this version</a> &nbsp; | &nbsp;
   <a href="docs/install.md">Installation</a> &nbsp; | &nbsp;
   <a href="docs/guide.md">User guide</a> &nbsp; | &nbsp;
@@ -29,7 +30,7 @@ This request produced the instrument above. The next message asked for a wheel m
 2. Load the plug-in on a MIDI track. A new instance starts silent. Open the gear to check Codex CLI and sign in with ChatGPT.
 3. Describe an instrument or drop in a one-shot and press Return. Play the result, move its controls, then ask for a change in the same chat.
 
-This branch contains the 1.1 preview. Use the matching local package or build from source. The public downloads page lists previously published versions.
+[Release notes and checksums](https://github.com/vladikbek/SYNTHALL/releases/tag/v1.1.1)
 
 The VST3 has an ad hoc signature. The installer is unsigned and the release is not notarized. Read [verification and installation](docs/install.md) before opening it.
 

@@ -54,6 +54,10 @@ Select a card to open that version. The header arrows move the sound, its macro 
 
 The plus next to the preset name starts a **New sound**. Confirm to clear the conversation, sound and local undo history. Save a sound first if you want to keep it. The plus inside the composer adds attachments.
 
+## Set pitch bend range
+
+Ask in Chat, “Set pitch bend to ±12 semitones and keep everything else unchanged.” The range belongs to the instrument. The default is ±2 semitones. Use zero to disable bending or choose a range up to ±96 semitones. You can also ask for a dedicated Bend Range macro to automate the depth. The PB wheel controls the current bend and springs back to center.
+
 ## Shape and automate
 
 A new design defaults to eight controls including Release. Ask for more controls to add pages, up to 32. Each slot keeps its VST parameter ID. The title begins with its slot number. Refinements retain matching names when possible. Changing the timbre preserves dialed-in macro positions, including compatible changes made while the designer works. To move a control explicitly, ask for its name and setting, for example, “Set only Delay to 21%.” A new instrument can assign a different meaning to the same slot. Audition old automation after replacing a patch.

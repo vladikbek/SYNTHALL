@@ -31,6 +31,10 @@ output(x,x*width*1.5,attack=.001,sustain=1,release=.003+.03*release,gain=.6)
             "output(x,", "x = x*(.6+.2*sync(.5)+.08*bar_phase+.01*bar_beats+.03*playing)\noutput(x,"
         )
     bank.append(compile_patch(source, kind.title()))
+for depth in ("12", "tone * 24"):
+    program = bank[9]["source"].replace("performance(12)", "")
+    program += f"\nperformance(12, bend={depth})\n"
+    bank.append(compile_patch(program, "Bend range"))
 text = json.dumps({"patches": bank}, separators=(",", ":"), allow_nan=False)
 # Avoid compiler string length limits even with many morphing tables.
 pieces = [str(x) for x in text.encode("utf8")]
